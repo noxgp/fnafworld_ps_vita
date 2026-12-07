@@ -82,7 +82,7 @@ void setFonts(const std::map<int, FontDef>* f) { fontDefs = f; }
 
 bool init(int appW, int appH, int screenW, int screenH) {
     AW = appW; AH = appH; SW = screenW; SH = screenH;
-    bool headless = getenv("FNAF_HEADLESS") != nullptr;
+    bool headless = ENVC("FNAF_HEADLESS") != nullptr;
     if (headless) {
         headSurf = SDL_CreateRGBSurfaceWithFormat(0, SW, SH, 32, SDL_PIXELFORMAT_ABGR8888);
         ren = SDL_CreateSoftwareRenderer(headSurf);
@@ -273,7 +273,7 @@ void worldMemory() {
     preloadCap = 40u << 20;
 #else
     preloadCap = 40u << 20;
-    if (getenv("FNAF_VITAMEM")) TEX_BUDGET = 72u << 20;   // test the Vita budget on PC
+    if (ENVC("FNAF_VITAMEM")) TEX_BUDGET = 72u << 20;   // test the Vita budget on PC
 #endif
 }
 void preload(const std::vector<int>& imgs) {
@@ -681,7 +681,7 @@ void shutdown() { if (dev) SDL_CloseAudioDevice(dev); }
 
 void play(int sound, int channel, int loops, int volume) {
     if (sound < 0 || sound >= (int)samples.size() || !samples[sound].ok) { LOG("missing sound %d\n", sound); return; }
-    if (getenv("FNAF_SNDLOG")) LOG("snd play %d ch %d\n", sound, channel);
+    if (ENVC("FNAF_SNDLOG")) LOG("snd play %d ch %d\n", sound, channel);
     SDL_LockAudioDevice(dev);
     if (channel < 0 || channel >= 32) {
         channel = -1;
@@ -701,8 +701,8 @@ void play(int sound, int channel, int loops, int volume) {
     SDL_UnlockAudioDevice(dev);
 }
 void stopSound(int sound) { SDL_LockAudioDevice(dev); for (auto& c : ch) if (c.sound == sound) closeChan(c); SDL_UnlockAudioDevice(dev); }
-void stopChannel(int i) { if (i < 0 || i >= NCH) return; if (getenv("FNAF_SNDLOG")) LOG("snd stop ch %d\n", i); SDL_LockAudioDevice(dev); closeChan(ch[i]); SDL_UnlockAudioDevice(dev); }
-void stopAll() { if (getenv("FNAF_SNDLOG")) LOG("snd stopAll\n"); SDL_LockAudioDevice(dev); for (auto& c : ch) closeChan(c); SDL_UnlockAudioDevice(dev); }
+void stopChannel(int i) { if (i < 0 || i >= NCH) return; if (ENVC("FNAF_SNDLOG")) LOG("snd stop ch %d\n", i); SDL_LockAudioDevice(dev); closeChan(ch[i]); SDL_UnlockAudioDevice(dev); }
+void stopAll() { if (ENVC("FNAF_SNDLOG")) LOG("snd stopAll\n"); SDL_LockAudioDevice(dev); for (auto& c : ch) closeChan(c); SDL_UnlockAudioDevice(dev); }
 void setChannelVolume(int i, int v) { if (i < 0 || i >= NCH) return; ch[i].vol = std::max(0, std::min(100, v)); }
 void setMainVolume(int v) { mainVol = std::max(0, std::min(100, v)); }
 bool channelPlaying(int i) { if (i < 0 || i >= NCH) return false; return ch[i].v != nullptr && !ch[i].paused; }
@@ -1376,7 +1376,7 @@ static void menuNav(Run* rh) {
             }
         if (best < 0 && dy) best = dy > 0 ? 0 : (int)it.size() - 1;   // wrap around vertically
         if (best >= 0 && best != mn.sel) { mn.sel = best; menuBlip(); }   // the game's menu blip (channel 3)
-        if (getenv("FNAF_MENULOG")) { LOG("menu sel=%d of %d:", mn.sel, (int)it.size()); for (auto& m : it) LOG(" [%s %d,%d-%d,%d]", m.btn.c_str(), m.x1, m.y1, m.x2, m.y2); LOG("\n"); }
+        if (ENVC("FNAF_MENULOG")) { LOG("menu sel=%d of %d:", mn.sel, (int)it.size()); for (auto& m : it) LOG(" [%s %d,%d-%d,%d]", m.btn.c_str(), m.x1, m.y1, m.x2, m.y2); LOG("\n"); }
         return;
     }
     auto press = [&](const MItem& m) {
@@ -1554,16 +1554,16 @@ static void drawCRT(Run* rh) {
 }
 
 void Run::draw() {
-    if (getenv("FNAF_TEXSTAT")) { static int lastT = 0, lastM = 0; int t = (int)SDL_GetTicks(); if (t - lastT >= 1000) { LOG("texstat f%d uploads/s %d\n", frameIndex, gfx::texMade - lastM); lastT = t; lastM = gfx::texMade; } }
+    if (ENVC("FNAF_TEXSTAT")) { static int lastT = 0, lastM = 0; int t = (int)SDL_GetTicks(); if (t - lastT >= 1000) { LOG("texstat f%d uploads/s %d\n", frameIndex, gfx::texMade - lastM); lastT = t; lastM = gfx::texMade; } }
     gfx::begin(fr ? fr->bg : 0);
     if (!fr) return;
-    if (getenv("FNAF_DRAWDBG")) { static int once = 0; if (once++ == atoi(getenv("FNAF_DRAWDBG")) * (atoi(getenv("FNAF_DRAWDBG")) > 1) + 120 * (atoi(getenv("FNAF_DRAWDBG")) <= 1)) { LOG("draw: bg=%06x layers=%d bkd=%d win=%d,%d\n", fr->bg, (int)fr->layers.size(), (int)backdrops.size(), winX, winY);
+    if (ENVC("FNAF_DRAWDBG")) { static int once = 0; if (once++ == atoi(ENVC("FNAF_DRAWDBG")) * (atoi(ENVC("FNAF_DRAWDBG")) > 1) + 120 * (atoi(ENVC("FNAF_DRAWDBG")) <= 1)) { LOG("draw: bg=%06x layers=%d bkd=%d win=%d,%d\n", fr->bg, (int)fr->layers.size(), (int)backdrops.size(), winX, winY);
         for (size_t L = 0; L < fr->layers.size(); L++) LOG("  layer %d vis=%d opt=%x coef=%.2f,%.2f\n", (int)L, L < layerVisible.size() ? (int)layerVisible[L] : -1, fr->layers[L].options, fr->layers[L].xCoef, fr->layers[L].yCoef);
         for (auto& b : backdrops) LOG("  bkd L%d %d,%d img=%d w=%d h=%d color=%06x info=%p\n", b.layer, b.x, b.y, b.img, b.w, b.h, b.color, b.img >= 0 ? (void*)gfx::info(b.img) : nullptr);
         for (Obj* o : objects) if (!o->dead && o->visible && o->shown) LOG("  obj %s L%d %d,%d img=%d info=%p blend=%d ink=%x\n", o->def->name.c_str(), o->layer, o->x, o->y, o->img, o->img >= 0 ? (void*)gfx::info(o->img) : nullptr, o->blend, o->ink); } }
     Obj* persp = nullptr;
     for (Obj* o : objects) if (o->type == 32 && !o->dead && o->visible && o->shown && o->layer < (int)layerVisible.size() && layerVisible[o->layer]) { persp = o; break; }
-    if (persp && !gWorld && !getenv("FNAF_NOPERSP")) gfx::beginCapture(fr->bg); else persp = nullptr;
+    if (persp && !gWorld && !ENVC("FNAF_NOPERSP")) gfx::beginCapture(fr->bg); else persp = nullptr;
     std::vector<Obj*> sorted(objects.begin(), objects.end());
     std::stable_sort(sorted.begin(), sorted.end(), [](Obj* a, Obj* b) { return a->z < b->z; });
     // the CRT filter goes under the on-screen joystick's layer (the minigame picture only)
@@ -1573,7 +1573,7 @@ void Run::draw() {
     for (size_t L = 0; L < fr->layers.size(); L++) {
         if ((int)L == crtLayer && !crtDone) { drawCRT(this); crtDone = true; }
         if (L < layerVisible.size() && !layerVisible[L]) continue;
-        if (const char* hl = getenv("FNAF_HIDELAYER")) if (atoi(hl) == (int)L) continue;
+        if (const char* hl = ENVC("FNAF_HIDELAYER")) if (atoi(hl) == (int)L) continue;
         LayerDef& ld = fr->layers[L];
         float ox = (ld.options & 1) ? winX * ld.xCoef : (float)winX;
         float oy = (ld.options & 2) ? winY * ld.yCoef : (float)winY;
@@ -1592,6 +1592,7 @@ void Run::draw() {
                 }
                 continue;
             }
+            if (b.x - ox >= app->w || b.y - oy >= app->h || b.x - ox + b.w <= 0 || b.y - oy + b.h <= 0) continue;   // off screen
             if (b.img >= 0) gfx::image(b.img, b.x - ox + (gfx::info(b.img) ? gfx::info(b.img)->hx : 0), b.y - oy + (gfx::info(b.img) ? gfx::info(b.img)->hy : 0), 1, 1, 0, b.alpha, 0xFFFFFF, b.add);
             else gfx::rect(b.x - (int)ox, b.y - (int)oy, b.w, b.h, b.color, b.alpha);
         }
@@ -1613,7 +1614,16 @@ void Run::draw() {
             if (o->ink & 0x1000) { uint32_t p = (uint32_t)o->inkParam; rgb = ((p & 0xFF) << 16) | (p & 0xFF00) | ((p >> 16) & 0xFF); if ((p & 0xFFFFFF) == 0) rgb = 0xFFFFFF; }   // FNaF World leaves the colour part 0: no tint
             switch (o->type) {
                 case 2: case 44:
-                    if (o->img >= 0) gfx::image(o->img, x, y, o->scaleX, o->scaleY, o->angle, op, rgb, add);
+                    if (o->img >= 0) {
+                        if (const ImgInfo* ii = gfx::info(o->img)) {   // skip pictures that are entirely off screen
+                            float sx = fabsf(o->scaleX), sy = fabsf(o->scaleY);
+                            float r = (o->angle != 0) ? (ii->w * sx + ii->h * sy) : 0;
+                            float x0 = r ? x - r : x - ii->hx * sx, y0 = r ? y - r : y - ii->hy * sy;
+                            float x1 = r ? x + r : x0 + ii->w * sx, y1 = r ? y + r : y0 + ii->h * sy;
+                            if (x1 <= 0 || y1 <= 0 || x0 >= app->w || y0 >= app->h) break;
+                        }
+                        gfx::image(o->img, x, y, o->scaleX, o->scaleY, o->angle, op, rgb, add);
+                    }
                     break;
                 case 3:
                     gfx::text(o->textFont, o->text, (int)x, (int)y, o->boxW, o->boxH, o->textColor, o->textFlags & 0xF, op);
@@ -1635,7 +1645,7 @@ void Run::draw() {
                             if (idx >= 0 && idx < (int)d->cframes.size() && d->cframes[idx] >= 0) { imgs.push_back(d->cframes[idx]); auto* ii = gfx::info(d->cframes[idx]); if (ii) { tw += ii->w; th = std::max(th, ii->h); } }
                         }
                         float cx = x - tw;
-                        for (int h : imgs) { auto* ii = gfx::info(h); if (!ii) continue; gfx::image(h, cx + ii->hx, y - th + ii->hy, 1, 1, 0, op, 0xFFFFFF, false); cx += ii->w; }
+                        for (int h : imgs) { auto* ii = gfx::info(h); if (!ii) continue; if (gWorld) gfx::image(h, cx, y - th, 1, 1, 0, op, 0xFFFFFF, false); /* runtime pastes each digit by its hot spot */ else gfx::image(h, cx + ii->hx, y - th + ii->hy, 1, 1, 0, op, 0xFFFFFF, false); cx += ii->w; }
                     } else if (d->dtype == 4 && !d->cframes.empty()) {
                         int n = (int)d->cframes.size();
                         double v = o->cval.getDouble(), mn = o->cmin, mx = o->cmax;
@@ -1646,7 +1656,11 @@ void Run::draw() {
                         double v = o->cval.getDouble(), mn = o->cmin, mx = o->cmax;
                         double f = mx > mn ? std::max(0.0, std::min(1.0, (v - mn) / (mx - mn))) : 0;
                         int w = o->boxW, h = o->boxH;
-                        if (d->dtype == 3) gfx::rect((int)x - w, (int)y - h, (int)(w * f), h, d->cColor1, op);
+                        if (gWorld) {   // FNaF World: bars are anchored at their top-left corner and sized by the object
+                            int bw = d->ccx > 0 ? d->ccx : w, bh = d->ccy > 0 ? d->ccy : h;
+                            if (d->dtype == 3) { int fw = (int)lround(bw * f); if (d->dflags & 0x100) gfx::rect((int)x + bw - fw, (int)y, fw, bh, d->cColor1, op); else gfx::rect((int)x, (int)y, fw, bh, d->cColor1, op); }
+                            else { int fh = (int)lround(bh * f); gfx::rect((int)x, (int)y + bh - fh, bw, fh, d->cColor1, op); }
+                        } else if (d->dtype == 3) gfx::rect((int)x - w, (int)y - h, (int)(w * f), h, d->cColor1, op);
                         else { int hh = (int)(h * f); gfx::rect((int)x - w, (int)y - hh, w, hh, d->cColor1, op); }
                     } else if (d->dtype == 5) {
                         gfx::text(d->font, s, (int)x - o->boxW, (int)y - o->boxH, o->boxW, o->boxH, d->cColor1, 2, op);
@@ -1734,11 +1748,11 @@ int main(int argc, char** argv) {
         if (t) { fclose(t); DATA_DIR_S = "ux0:data/fnafworld/game/"; }
     }
 #else
-    if (getenv("FNAF_DATA")) DATA_DIR_S = getenv("FNAF_DATA");
-    if (getenv("FNAF_SAVE")) SAVE_DIR_S = getenv("FNAF_SAVE");
-    if (getenv("FNAF_FONTS")) FONT_DIR_S = getenv("FNAF_FONTS");
+    if (ENVC("FNAF_DATA")) DATA_DIR_S = ENVC("FNAF_DATA");
+    if (ENVC("FNAF_SAVE")) SAVE_DIR_S = ENVC("FNAF_SAVE");
+    if (ENVC("FNAF_FONTS")) FONT_DIR_S = ENVC("FNAF_FONTS");
 #endif
-    if (getenv("FNAF_HEADLESS")) { SDL_setenv("SDL_VIDEODRIVER", "dummy", 1); SDL_setenv("SDL_AUDIODRIVER", "dummy", 1); }
+    if (ENVC("FNAF_HEADLESS")) { SDL_setenv("SDL_VIDEODRIVER", "dummy", 1); SDL_setenv("SDL_AUDIODRIVER", "dummy", 1); }
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) < 0) { LOG("SDL init: %s\n", SDL_GetError()); return 1; }
     for (int i = 0; i < SDL_NumJoysticks(); i++) if (SDL_IsGameController(i)) { plat::pad = SDL_GameControllerOpen(i); break; }
     App* app = new App();
@@ -1770,18 +1784,18 @@ int main(int argc, char** argv) {
     plat::AW = app->w; plat::AH = app->h;
     gfx::setFonts(&app->fonts);
     if (gWorld) { applyPcAnims(app); setPcAnims(plat::optPcAnim); }
-    bool headless = getenv("FNAF_HEADLESS") != nullptr;
-    if (!headless || getenv("FNAF_AUDIO")) snd::init(); else snd::initSilent();
-    const char* scr = getenv("FNAF_SCRIPT");
+    bool headless = ENVC("FNAF_HEADLESS") != nullptr;
+    if (!headless || ENVC("FNAF_AUDIO")) snd::init(); else snd::initSilent();
+    const char* scr = ENVC("FNAF_SCRIPT");
     if (scr) plat::loadScript(scr);
-    int startFrame = getenv("FNAF_FRAME") ? atoi(getenv("FNAF_FRAME")) : 0;
+    int startFrame = ENVC("FNAF_FRAME") ? atoi(ENVC("FNAF_FRAME")) : 0;
     Run* rh = new Run();
     rh->init(app);
     rh->startFrame(startFrame);
     uint64_t last = SDL_GetTicks64();
     int64_t simTime = 0;
     int frameMs = 1000 / std::max(1, app->frameRate);
-    int maxMs = getenv("FNAF_RUNMS") ? atoi(getenv("FNAF_RUNMS")) : -1;
+    int maxMs = ENVC("FNAF_RUNMS") ? atoi(ENVC("FNAF_RUNMS")) : -1;
     while (!rh->quit) {
         plat::pollInput();
         if (plat::quitRequested()) break;
@@ -1805,8 +1819,10 @@ int main(int argc, char** argv) {
         if (gWorld) worldControls(rh);
         else if (bindMenu(rh)) plat::blockInput(); else { menuNav(rh); controlButtons(rh); }
         rh->timerDelta = dt; rh->timer += dt;
-        if (headless && !getenv("FNAF_AUDIO")) snd::advance((int)dt);
+        if (headless && !ENVC("FNAF_AUDIO")) snd::advance((int)dt);
+        uint64_t pf0 = SDL_GetPerformanceCounter();
         rh->step();
+        uint64_t pf1 = SDL_GetPerformanceCounter();
         if (!gWorld) panelCursorAfterStep(rh);
         if (rh->nextFrame >= 0 && !rh->quit) {
             int nf = rh->nextFrame;
@@ -1818,13 +1834,17 @@ int main(int argc, char** argv) {
             rh->startFrame(nf);
         }
         gfx::pump(12u << 20);
+        uint64_t pf2 = SDL_GetPerformanceCounter();
         rh->draw();
+        { static bool perf = ENVC("FNAF_PERF") != nullptr; static double sStep = 0, sDraw = 0; static int nPerf = 0;
+          if (perf) { double f = 1000.0 / SDL_GetPerformanceFrequency(); sStep += (pf1 - pf0) * f; sDraw += (SDL_GetPerformanceCounter() - pf2) * f;
+            if (++nPerf == 120) { LOG("perf f%d objs=%d step %.2f ms draw %.2f ms\n", rh->frameIndex, (int)rh->objects.size(), sStep / nPerf, sDraw / nPerf); sStep = sDraw = 0; nPerf = 0; } } }
         if (shot && shotName == "DUMP") {
             for (Obj* o : rh->objects) { int a, b, c, d; rh->bbox(o, a, b, c, d); LOG("obj%s %s oi=%d t=%d pos=%d,%d box=%d,%d-%d,%d L%d vis=%d shown=%d img=%d anim=%d fr=%d blend=%d z=%d v0=%g v1=%g c=%g fl=%x\n", (o->mv && o->mv->type == 5) ? "[path]" : "", o->def->name.c_str(), o->oi, o->type, o->x, o->y, a, b, c, d, o->layer, o->visible, o->shown, o->img, o->raAnimOn, o->raAnimFrame, o->blend, o->z, o->values.size() > 0 ? o->values[0].getDouble() : 0.0, o->values.size() > 1 ? o->values[1].getDouble() : 0.0, o->cval.getDouble(), o->flags); }
             for (size_t i = 0; i < rh->gvals.size(); i++) if (rh->gvals[i].getDouble() != 0) LOG("g%d=%g ", (int)i, rh->gvals[i].getDouble());
             for (auto& kv : rh->grp) LOG("grp%d=%d ", kv.first, kv.second.active);
             LOG("\n");
-            for (Obj* o : rh->objects) if (o->type == 7 && o->def->name == "play counter") LOG("pc dtype=%d n=%d min=%d max=%d box=%d,%d\n", o->def->dtype, (int)o->def->cframes.size(), o->cmin, o->cmax, o->boxW, o->boxH);
+            for (Obj* o : rh->objects) if (o->type == 7 && (o->def->name == "play counter" || o->def->name == "exp earned")) { for (int h : o->def->cframes) { auto* ii = gfx::info(h); if (ii) LOG("  digit %d %dx%d hot %d,%d\n", h, ii->w, ii->h, ii->hx, ii->hy); } } if (0) for (Obj* o : rh->objects) if (o->type == 7) LOG("pc dtype=%d n=%d min=%d max=%d box=%d,%d\n", o->def->dtype, (int)o->def->cframes.size(), o->cmin, o->cmax, o->boxW, o->boxH);
         }
         gfx::end();
         if (shot && shotName != "DUMP") gfx::screenshot(shotName.c_str());   // after end(): the frame may have been drawn off-screen

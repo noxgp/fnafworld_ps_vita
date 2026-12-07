@@ -111,7 +111,7 @@ bool Run::evalCond(Evt& c, bool first) {
             case CODE(-1, -43): {  // start child event: restore selection
                 if (!c.p.empty() && !c.p[0].ois.empty() && !childStack.empty()) {
                     auto& m = childStack.back();
-                    for (auto& kv : m) { kv.first->sel = kv.second; kv.first->selStamp = evtCount; if (getenv("FNAF_CHDBG")) LOG("child restore oi=%d n=%d\n", kv.first->oi, (int)kv.second.size()); }
+                    for (auto& kv : m) { kv.first->sel = kv.second; kv.first->selStamp = evtCount; if (ENVC("FNAF_CHDBG")) LOG("child restore oi=%d n=%d\n", kv.first->oi, (int)kv.second.size()); }
                 }
                 return R(true);
             }
@@ -172,9 +172,9 @@ bool Run::evalCond(Evt& c, bool first) {
             case CODE(-6, -7): {   // click on object
                 if (!(clickCount > 0 && (c.p[0].s1 & 0xFF) == 0)) return false;
                 int mx = mouseX, my = mouseY;
-                if (getenv("FNAF_CLICKLOG")) { std::vector<OIL*> ls; collectOils(c.p[1].oi, ls); for (OIL* l : ls) for (Obj* q : l->objs) { int a1, b1, a2, b2; bbox(q, a1, b1, a2, b2); LOG("click %d,%d win %d,%d on %s box %d,%d-%d,%d L%d xy=%d,%d hot=%d,%d sz=%d,%d sc=%.2f oe=%x\n", mx, my, winX, winY, q->def->name.c_str(), a1, b1, a2, b2, q->layer, q->x, q->y, q->hotX, q->hotY, q->imgW, q->imgH, q->scaleX, q->def->oeFlags); } }
+                if (ENVC("FNAF_CLICKLOG")) { std::vector<OIL*> ls; collectOils(c.p[1].oi, ls); for (OIL* l : ls) for (Obj* q : l->objs) { int a1, b1, a2, b2; bbox(q, a1, b1, a2, b2); LOG("click %d,%d win %d,%d on %s box %d,%d-%d,%d L%d xy=%d,%d hot=%d,%d sz=%d,%d sc=%.2f oe=%x\n", mx, my, winX, winY, q->def->name.c_str(), a1, b1, a2, b2, q->layer, q->x, q->y, q->hotX, q->hotY, q->imgW, q->imgH, q->scaleX, q->def->oeFlags); } }
                 const bool any = app->name.find("World") != std::string::npos;
-                { bool rr = filter(c.p[1].oi, false, [&](Obj* o) { bool pi = pointIn(o, mx, my); if (getenv("FNAF_CLICKLOG")) LOG("  pointIn %s -> %d\n", o->def->name.c_str(), (int)pi); return (any || (o->visible && o->shown && layerOn(o))) && pi; }); if (getenv("FNAF_CLICKLOG")) LOG("  result %d grp %d line %d\n", (int)rr, curGroupIndex, curGroup ? curGroup->line : -1); return rr; }
+                { bool rr = filter(c.p[1].oi, false, [&](Obj* o) { bool pi = pointIn(o, mx, my); if (ENVC("FNAF_CLICKLOG")) LOG("  pointIn %s -> %d\n", o->def->name.c_str(), (int)pi); return (any || (o->visible && o->shown && layerOn(o))) && pi; }); if (ENVC("FNAF_CLICKLOG")) LOG("  result %d grp %d line %d\n", (int)rr, curGroupIndex, curGroup ? curGroup->line : -1); return rr; }
             }
             default: break;
         }
@@ -573,8 +573,8 @@ void Run::execAction(Evt& a) {
 static int gTraceFrom = -2, gTraceTo = 0;
 void Run::callActions(int gi) {
     Group& g = fr->groups[gi];
-    if (gTraceFrom == -2) { gTraceFrom = getenv("FNAF_TRACE") ? atoi(getenv("FNAF_TRACE")) : -1; gTraceTo = getenv("FNAF_TRACE_TO") ? atoi(getenv("FNAF_TRACE_TO")) : 0x7fffffff; }
-    if (gTraceFrom >= 0 && timer >= gTraceFrom && timer <= gTraceTo && (!getenv("FNAF_TRACE_FRAME") || atoi(getenv("FNAF_TRACE_FRAME")) == frameIndex)) LOG("t=%d L%d fire #%d line %d\n", (int)timer, loopCount, gi, g.line);
+    if (gTraceFrom == -2) { gTraceFrom = ENVC("FNAF_TRACE") ? atoi(ENVC("FNAF_TRACE")) : -1; gTraceTo = ENVC("FNAF_TRACE_TO") ? atoi(ENVC("FNAF_TRACE_TO")) : 0x7fffffff; }
+    if (gTraceFrom >= 0 && timer >= gTraceFrom && timer <= gTraceTo && (!ENVC("FNAF_TRACE_FRAME") || atoi(ENVC("FNAF_TRACE_FRAME")) == frameIndex)) LOG("t=%d L%d fire #%d line %d\n", (int)timer, loopCount, gi, g.line);
     if (g.flags & 2) {   // not always
         int prev = g.inhibit; g.inhibit = loopCount;
         if (loopCount == prev || loopCount - 1 == prev) return;
@@ -639,12 +639,12 @@ bool Run::evalGroup(int gi) {
     curGroup = &g; curGroupIndex = gi;
     evtCount++;
     // OR handling
-    bool hasOr = false;
-    for (auto& c : g.c) if (c.code == CODE(-1, -25) || c.code == CODE(-1, -24)) { hasOr = true; break; }
+    if (g.hasOr < 0) { g.hasOr = 0; for (auto& c : g.c) if (c.code == CODE(-1, -25) || c.code == CODE(-1, -24)) { g.hasOr = 1; break; } }
+    const bool hasOr = g.hasOr == 1;
     if (!hasOr) {
-        static int dbgG = getenv("FNAF_CDEBUG") ? atoi(getenv("FNAF_CDEBUG")) : -1;
+        static int dbgG = ENVC("FNAF_CDEBUG") ? atoi(ENVC("FNAF_CDEBUG")) : -1;
         for (size_t i = 0; i < g.c.size(); i++) {
-            if (!evalCond(g.c[i], i == 0)) { if (gi == dbgG || (getenv("FNAF_CLICKLOG") && i > 0 && g.c[0].code == CODE(-6, -7))) LOG("L%d #%d fails at cond %d\n", loopCount, gi, (int)i); return false; }
+            if (!evalCond(g.c[i], i == 0)) { if (gi == dbgG || (ENVC("FNAF_CLICKLOG") && i > 0 && g.c[0].code == CODE(-6, -7))) LOG("L%d #%d fails at cond %d\n", loopCount, gi, (int)i); return false; }
             if (fr == nullptr) return false;
         }
         callActions(gi);
@@ -774,7 +774,7 @@ bool Run::step() {
     // input
     mouseX = plat::mouseX() + winX; mouseY = plat::mouseY() + winY;
     clickCount = plat::mouseClicked() ? 1 : 0;
-    if (const char* at = getenv("FNAF_AUTOTAP")) {   // test helper: tap a random visible, stopped object of that name every 1.2 s
+    if (const char* at = ENVC("FNAF_AUTOTAP")) {   // test helper: tap a random visible, stopped object of that name every 1.2 s
         static int last = 0; if ((int)timer < last) last = 0;
         if ((int)timer - last >= 1200) {
             std::vector<Obj*> c; for (Obj* o : objects) if (!o->dead && o->visible && o->shown && o->def->name == at && (!o->mv || o->mtSpeed == 0)) c.push_back(o);

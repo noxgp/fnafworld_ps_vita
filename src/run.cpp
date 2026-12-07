@@ -70,7 +70,7 @@ bool Run::init(App* a) {
     gvals = app->globalValuesInit;
     gstrs = app->globalStringsInit;
     gRun = this;
-    rndSeed = getenv("FNAF_SEED") ? (uint32_t)atoi(getenv("FNAF_SEED")) : (uint32_t)now_ms();
+    rndSeed = ENVC("FNAF_SEED") ? (uint32_t)atoi(ENVC("FNAF_SEED")) : (uint32_t)now_ms();
     return true;
 }
 
@@ -82,12 +82,14 @@ int Run::random(int n) {
 }
 
 OIL* Run::getOil(short oi) {
+    if (oi >= 0 && oi < (short)oilFast.size() && oilFast[oi]) return oilFast[oi];
     auto it = oils.find(oi);
-    if (it != oils.end()) return it->second;
+    if (it != oils.end()) { if (oi >= 0) { if (oi >= (short)oilFast.size()) oilFast.resize(oi + 1, nullptr); oilFast[oi] = it->second; } return it->second; }
     OIDef* d = app->oi(oi);
     if (!d) return nullptr;
     OIL* l = new OIL(); l->oi = oi; l->def = d;
     oils[oi] = l; oilList.push_back(l);
+    if (oi >= 0) { if (oi >= (short)oilFast.size()) oilFast.resize(oi + 1, nullptr); oilFast[oi] = l; }
     return l;
 }
 
@@ -105,7 +107,7 @@ void Run::collectOils(short oi, std::vector<OIL*>& out) {
 Obj* Run::createObject(short oi, int x, int y, int layer, short hfii) {
     OIDef* d = app->oi(oi);
     if (!d || d->type < 2) return nullptr;
-    if (getenv("FNAF_CREATELOG")) LOG("t=%d create %s at %d,%d L%d\n", (int)timer, d->name.c_str(), x, y, layer);
+    if (ENVC("FNAF_CREATELOG")) LOG("t=%d create %s at %d,%d L%d\n", (int)timer, d->name.c_str(), x, y, layer);
     Obj* o = new Obj();
     o->number = nextNumber++;
     o->oi = oi; o->type = d->type; o->def = d;
@@ -185,7 +187,7 @@ Obj* Run::createObject(short oi, int x, int y, int layer, short hfii) {
 }
 
 void Run::destroyObject(Obj* o) {
-    if (getenv("FNAF_CREATELOG")) LOG("t=%d destroy %s grp %d\n", (int)timer, o->def->name.c_str(), curGroupIndex);
+    if (ENVC("FNAF_CREATELOG")) LOG("t=%d destroy %s grp %d\n", (int)timer, o->def->name.c_str(), curGroupIndex);
     if (o->dead) return;
     o->dead = true;
     destroyQueue.push_back(o);
@@ -253,7 +255,7 @@ void Run::startFrame(int index) {
     for (Obj* o : objects) { if (o->ext) { o->ext->destroy(this); delete o->ext; } delete o; }
     objects.clear(); destroyQueue.clear();
     for (OIL* l : oilList) delete l;
-    oils.clear(); oilList.clear();
+    oils.clear(); oilList.clear(); oilFast.clear();
     timer = 0; loopCount = 0; evtCount = 0; zCounter = 0; winX = 0; winY = 0;
     timerEvents.clear(); forEachLists.clear(); forEachCur.clear();
     loopIndex.clear(); loopStopped.clear();
@@ -338,7 +340,7 @@ void Run::startFrame(int index) {
         }
     }
     topList = mainList;
-    if (getenv("FNAF_GDUMP")) {
+    if (ENVC("FNAF_GDUMP")) {
         for (int i = 0; i < n; i++) {
             bool inTop = std::find(topList.begin(), topList.end(), i) != topList.end();
             LOG("g#%d fl=%x c0=%08x own=%d top=%d nch=%d\n", i, G[i].flags, G[i].c.empty() ? 0 : G[i].c[0].code, groupOwner[i], inTop, childLists.count(i) ? (int)childLists[i].size() : -1);
@@ -372,7 +374,7 @@ void Run::startFrame(int index) {
         }
     }
     backdrops.clear();
-    if (getenv("FNAF_BKDLOG")) { std::map<int,int> tc; for (auto& lo : fr->los) { OIDef* d = app->oi(lo.oiHandle); tc[d ? d->type : -99]++; } for (auto& t : tc) LOG("los type %d x%d\n", t.first, t.second); }
+    if (ENVC("FNAF_BKDLOG")) { std::map<int,int> tc; for (auto& lo : fr->los) { OIDef* d = app->oi(lo.oiHandle); tc[d ? d->type : -99]++; } for (auto& t : tc) LOG("los type %d x%d\n", t.first, t.second); }
     for (auto& lo : fr->los) {
         OIDef* d = app->oi(lo.oiHandle);
         if (!d || d->type >= 2) continue;
@@ -387,11 +389,11 @@ void Run::startFrame(int index) {
         if (d->type == 0 && d->fill == 0 && b.img < 0) continue;
         { int eff = d->ink & 0xFFF; b.alpha = (d->ink & 0x1000) ? ((uint32_t)d->inkParam >> 24) & 0xFF : eff == 1 ? std::max(0, 255 - (int)d->inkParam * 2) : 255; b.add = eff == 9; }
         if (b.alpha <= 0) continue;
-        if (getenv("FNAF_BKDLOG")) LOG("bkd %s type=%d obst=%d pos=%d,%d size=%dx%d L%d img=%d\n", d->name.c_str(), d->type, d->obstacle, b.x, b.y, b.w, b.h, b.layer, b.img);
+        if (ENVC("FNAF_BKDLOG")) LOG("bkd %s type=%d obst=%d pos=%d,%d size=%dx%d L%d img=%d\n", d->name.c_str(), d->type, d->obstacle, b.x, b.y, b.w, b.h, b.layer, b.img);
         backdrops.push_back(b);
     }
     nextFrame = -1;
-    if (const char* cs = getenv("FNAF_CSET")) setCounters(cs);   // test helper: FNAF_CSET=name=value,... sets counters at frame start
+    if (const char* cs = ENVC("FNAF_CSET")) setCounters(cs);   // test helper: FNAF_CSET=name=value,... sets counters at frame start
 }
 void Run::setCounters(const std::string& all) {
     {
@@ -422,7 +424,7 @@ void Run::collectFrameImagesOf(FrameDef& fr_, std::vector<int>& out) {
     FrameDef* fr = &fr_;
     std::set<int> imgs;
     for (auto& lo : fr->los) addOiImages(app, lo.oiHandle, imgs);
-    if (getenv("FNAF_IMGSTATS")) {
+    if (ENVC("FNAF_IMGSTATS")) {
         std::set<short> seen;
         for (auto& lo : fr->los) {
             if (!seen.insert(lo.oiHandle).second) continue;
@@ -563,9 +565,12 @@ static inline bool isOperator(int code) { return code > 0 && code < 0x140000; }
 
 Value Run::getExpression() {
     // operator-precedence evaluation identical to the Fusion runtime
-    std::vector<Value> vals; std::vector<int> ops;
-    vals.push_back(evalToken());
+    Value first = evalToken();
     tk++;
+    if (!isOperator((*toks)[tk].code)) return first;   // fast path: a single value
+    std::vector<Value> vals; std::vector<int> ops;
+    vals.reserve(4); ops.reserve(4);
+    vals.push_back(std::move(first));
     auto apply = [&]() {
         int op = ops.back(); ops.pop_back();
         Value b = vals.back(); vals.pop_back();
@@ -709,7 +714,7 @@ Value Run::evalToken() {
             if (hi == 82) return Value(o ? o->cmax : 0);
         }
         if (lo >= 32) {
-            if (getenv("FNAF_EXPDBG")) LOG("ext exp lo=%d hi=%d o=%p ext=%p tk=%d\n", lo, hi, (void*)o, o ? (void*)o->ext : nullptr, (int)tk);
+            if (ENVC("FNAF_EXPDBG")) LOG("ext exp lo=%d hi=%d o=%p ext=%p tk=%d\n", lo, hi, (void*)o, o ? (void*)o->ext : nullptr, (int)tk);
             if (!o || !o->ext) {
                 // no instance in this frame: still consume the parameters, which run up to the closing ")"
                 auto isEnd = [&](int c) { return c == 0 || (isOperator(c) && (c & 0xFFFF) == 0) || c == (int)0xFFFEFFFF || c == (int)0xFFFDFFFF; };
@@ -927,7 +932,7 @@ void Run::pathGo(Obj* o, int i) {
 void Run::selectMove(Obj* o, int idx) {
     OIDef* d = o->def; if (!d || idx < 0 || idx >= (int)d->moves.size()) return;
     o->mv = &d->moves[idx]; o->mvType = o->mv->type; o->mtStopSpeed = 0; o->mtPause = 0; o->ballFX = o->ballFY = 0;
-    if (getenv("FNAF_MVLOG")) LOG("selectMove %s idx=%d type=%d steps=%d loop=%d rev=%d repos=%d atStart=%d at %d,%d\n", d->name.c_str(), idx, o->mv->type, (int)o->mv->steps.size(), o->mv->mtLoop, o->mv->mtReverse, o->mv->mtRepos, o->mv->moveAtStart, o->x, o->y);
+    if (ENVC("FNAF_MVLOG")) LOG("selectMove %s idx=%d type=%d steps=%d loop=%d rev=%d repos=%d atStart=%d at %d,%d\n", d->name.c_str(), idx, o->mv->type, (int)o->mv->steps.size(), o->mv->mtLoop, o->mv->mtReverse, o->mv->mtRepos, o->mv->moveAtStart, o->x, o->y);
     unsigned m = (unsigned)o->mv->dirAtStart; std::vector<int> ds;
     for (int k = 0; k < 32; k++) if ((m >> k) & 1) ds.push_back(k);
     if (!ds.empty()) o->rcDir = ds[random((int)ds.size())];
@@ -963,7 +968,8 @@ void Run::moveBall(Obj* o) {
     o->x += ix; o->y += iy; o->ballFX -= ix; o->ballFY -= iy;
 }
 void Run::moveObjects() {
-    if (const char* wn = getenv("FNAF_WATCH")) { static int lastT = -1000; if ((int)timer < lastT) lastT = -1000; if ((int)timer - lastT >= 100) { lastT = (int)timer; for (Obj* q : objects) if (!q->dead && q->def->name == wn) LOG("t=%d watch %s %d,%d L%d dir=%d spd=%d mv=%d\n", (int)timer, wn, q->x, q->y, q->layer, q->rcDir, q->rcSpeed, q->mv ? q->mv->type : -1); } }
+    if (const char* wn = ENVC("FNAF_WATCH")) { static int lastT = -1000; if ((int)timer < lastT) lastT = -1000; if ((int)timer - lastT >= 100) { lastT = (int)timer; for (Obj* q : objects) if (!q->dead && q->def->name == wn) LOG("t=%d watch %s %d,%d L%d dir=%d spd=%d mv=%d vis=%d shown=%d img=%d anim=%d v1=%g v2=%g\n", (int)timer, wn, q->x, q->y, q->layer, q->rcDir, q->rcSpeed, q->mv ? q->mv->type : -1, q->visible, q->shown, q->img, q->raAnimOn, q->values.size() > 1 ? q->values[1].getDouble() : 0, q->values.size() > 2 ? q->values[2].getDouble() : 0); } }
+    if (const char* pk = ENVC("FNAF_POKE")) { static bool done = false; char nm[64]; int i1, v1, i2, v2, t; if (!done && sscanf(pk, "%63[^:]:%d=%d;%d=%d@%d", nm, &i1, &v1, &i2, &v2, &t) == 6 && (int)timer >= t) { done = true; for (Obj* q : objects) if (!q->dead && q->def->name == nm) { if ((int)q->values.size() <= std::max(i1, i2)) q->values.resize(std::max(i1, i2) + 1); q->values[i1] = Value(v1); q->values[i2] = Value(v2); } } }
     for (size_t k = 0; k < objects.size(); k++) {
         Obj* o = objects[k];
         if (!o->dead && o->flashMs > 0) { o->flashAcc += (int)timerDelta; if (o->flashAcc >= o->flashMs) { o->flashAcc = 0; o->shown = !o->shown; } }

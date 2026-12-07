@@ -1,5 +1,8 @@
 // FNaF3 Vita port - runtime structures (Clickteam Fusion subset)
 #pragma once
+#include <cstdlib>
+// debug switches: read once per call site (getenv is slow in hot loops on the Vita)
+#define ENVC(n) ([]() -> const char* { static const char* v_ = getenv(n); return v_; }())
 #include "ccn.hpp"
 #include "plat.hpp"
 #include <set>
@@ -112,6 +115,7 @@ struct Run {
     std::vector<std::string> gstrs;
     std::vector<Obj*> objects;  // all live objects (creation order)
     std::map<short, OIL*> oils;
+    std::vector<OIL*> oilFast;   // oils by handle, for the hot lookup
     std::vector<OIL*> oilList;
     int nextNumber = 1;
     // group handling

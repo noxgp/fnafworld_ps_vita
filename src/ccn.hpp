@@ -76,6 +76,7 @@ struct Group {
     std::vector<Evt> c, a;
     // runtime
     bool isChild = false;
+    int8_t hasOr = -1;   // cached: has OR blocks
     std::vector<int> childList;     // for parents: indices of direct children (in order)
 };
 enum {
