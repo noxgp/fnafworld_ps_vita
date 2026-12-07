@@ -1,0 +1,1818 @@
+// FNaF3 Vita port - SDL2 platform: rendering, audio, input, main loop
+#include "run.hpp"
+#include <SDL2/SDL.h>
+#include <cstdarg>
+#include <list>
+#ifdef __vita__
+#include <psp2/kernel/processmgr.h>
+#include <psp2/power.h>
+#include <psp2/io/stat.h>
+#include <psp2/apputil.h>
+#include <psp2/touch.h>
+#endif
+
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "stb_truetype.h"
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"
+#define STB_VORBIS_HEADER_ONLY
+#include "stb_vorbis.c"
+
+// ------------------------------------------------------------ paths / log
+#ifdef __vita__
+extern "C" { int _newlib_heap_size_user = 72 * 1024 * 1024; }
+static std::string DATA_DIR_S = "app0:data/";
+#define DATA_DIR DATA_DIR_S.c_str()
+static const char* FONT_DIR = "app0:data/";
+static const char* SAVE_DIR = "ux0:data/fnafworld/";
+#else
+static std::string DATA_DIR_S = "fnafworld_data/game/";
+static std::string SAVE_DIR_S = "save/";
+static std::string FONT_DIR_S = "vpk/data/";
+#define FONT_DIR FONT_DIR_S.c_str()
+#define DATA_DIR DATA_DIR_S.c_str()
+#define SAVE_DIR SAVE_DIR_S.c_str()
+#endif
+static FILE* gLog = nullptr;
+void logf_(const char* fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    char buf[2048]; vsnprintf(buf, sizeof buf, fmt, ap); va_end(ap);
+    if (!gLog) gLog = fopen((std::string(SAVE_DIR) + "log.txt").c_str(), "w");
+    if (gLog) { fputs(buf, gLog); fflush(gLog); }
+#ifndef __vita__
+    fputs(buf, stderr);
+#endif
+}
+std::string data_path(const char* n) { return std::string(DATA_DIR) + n; }
+std::string font_path(const char* n) { return std::string(FONT_DIR) + n; }
+std::string save_path(const char* n) { return std::string(SAVE_DIR) + n; }
+namespace plat { std::string bindFile() { return save_path("controls.cfg"); } }
+uint64_t now_ms() { return SDL_GetTicks64(); }
+
+static std::vector<uint8_t> readFile(const std::string& p) {
+    std::vector<uint8_t> v; FILE* f = fopen(p.c_str(), "rb"); if (!f) return v;
+    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+    v.resize(n); if (n && fread(v.data(), 1, n, f) != (size_t)n) v.clear(); fclose(f); return v;
+}
+
+// ------------------------------------------------------------ graphics
+namespace gfx {
+static SDL_Window* win = nullptr;
+static SDL_Renderer* ren = nullptr;
+static SDL_Surface* headSurf = nullptr;
+static int AW = 1024, AH = 768, SW = 960, SH = 544;
+static float scx = 1, scy = 1;
+static FILE* pak = nullptr;
+static std::vector<ImgInfo> infos;
+struct Tex { SDL_Texture* t = nullptr; size_t bytes = 0; std::list<int>::iterator it; };
+static std::unordered_map<int, Tex> texs;
+static std::list<int> lru;
+static size_t texBytes = 0;
+#ifdef __vita__
+static size_t TEX_BUDGET = 190u << 20;
+#else
+static size_t TEX_BUDGET = 400u << 20;
+#endif
+static std::unordered_map<int, std::vector<uint8_t>> masks;
+static const std::map<int, FontDef>* fontDefs = nullptr;
+
+void setFonts(const std::map<int, FontDef>* f) { fontDefs = f; }
+
+bool init(int appW, int appH, int screenW, int screenH) {
+    AW = appW; AH = appH; SW = screenW; SH = screenH;
+    bool headless = getenv("FNAF_HEADLESS") != nullptr;
+    if (headless) {
+        headSurf = SDL_CreateRGBSurfaceWithFormat(0, SW, SH, 32, SDL_PIXELFORMAT_ABGR8888);
+        ren = SDL_CreateSoftwareRenderer(headSurf);
+    } else {
+        win = SDL_CreateWindow("FNaF World", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, SW, SH, SDL_WINDOW_SHOWN);
+        if (!win) { LOG("window: %s\n", SDL_GetError()); return false; }
+        ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+        if (!ren) ren = SDL_CreateRenderer(win, -1, 0);
+    }
+    if (!ren) { LOG("renderer: %s\n", SDL_GetError()); return false; }
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+    scx = (float)SW / AW; scy = (float)SH / AH;
+    SDL_RenderSetScale(ren, scx, scy);
+    pak = fopen(data_path("images.pak").c_str(), "rb");
+    if (!pak) { LOG("no images.pak\n"); return true; }
+    char hdr[8]; fread(hdr, 1, 8, pak);
+    uint32_t n; memcpy(&n, hdr + 4, 4);
+    infos.resize(n);
+    std::vector<uint8_t> tab(n * 28); fread(tab.data(), 1, tab.size(), pak);
+    for (uint32_t i = 0; i < n; i++) {
+        const uint8_t* e = &tab[i * 28];
+        ImgInfo& ii = infos[i];
+        memcpy(&ii.off, e, 4); memcpy(&ii.sz, e + 4, 4);
+        uint16_t u[5]; memcpy(u, e + 8, 10); int16_t s[4]; memcpy(s, e + 18, 8);
+        ii.tf = u[0]; ii.tw = u[1]; ii.th = u[2]; ii.w = u[3]; ii.h = u[4]; ii.hx = s[0]; ii.hy = s[1]; ii.ax = s[2]; ii.ay = s[3];
+    }
+    LOG("pak images %u\n", n);
+    return true;
+}
+void shutdown() { if (pak) fclose(pak); }
+const ImgInfo* info(int h) { if (h < 0 || h >= (int)infos.size() || infos[h].sz == 0) return nullptr; return &infos[h]; }
+
+static void evict() {
+    while (texBytes > TEX_BUDGET && !lru.empty()) {
+        int h = lru.back(); lru.pop_back();
+        auto it = texs.find(h);
+        if (it != texs.end()) { SDL_DestroyTexture(it->second.t); texBytes -= it->second.bytes; texs.erase(it); }
+    }
+}
+void flushCache() { for (auto& kv : texs) SDL_DestroyTexture(kv.second.t); texs.clear(); lru.clear(); texBytes = 0; }
+
+static std::vector<uint8_t> blobOf(int h) {
+    std::vector<uint8_t> b; const ImgInfo* ii = info(h); if (!ii) return b;
+    b.resize(ii->sz);
+    fseek(pak, ii->off, SEEK_SET);
+    if (fread(b.data(), 1, ii->sz, pak) != ii->sz) b.clear();
+    return b;
+}
+
+// ---- background prefetch: a thread reads texture data, the main loop uploads it
+static SDL_Thread* pfThread = nullptr;
+static SDL_mutex* pfMutex = nullptr;
+static std::vector<int> pfList;
+static std::vector<std::pair<int, std::vector<uint8_t>>> pfReady;
+static size_t pfReadyBytes = 0;
+static volatile bool pfStop = false, pfDone = true;
+static SDL_Texture* makeTex(int h, std::vector<uint8_t>& b);
+static int pfMain(void*) {
+    FILE* f = fopen(data_path("images.pak").c_str(), "rb");
+    if (!f) return 0;
+    for (int h : pfList) {
+        if (pfStop) break;
+        const ImgInfo* ii = info(h); if (!ii) continue;
+        while (!pfStop) { SDL_LockMutex(pfMutex); size_t rb = pfReadyBytes; SDL_UnlockMutex(pfMutex); if (rb < (24u << 20)) break; SDL_Delay(4); }
+        std::vector<uint8_t> b(ii->sz);
+        fseek(f, ii->off, SEEK_SET);
+        if (fread(b.data(), 1, ii->sz, f) != ii->sz) continue;
+        SDL_LockMutex(pfMutex); pfReadyBytes += b.size(); pfReady.emplace_back(h, std::move(b)); SDL_UnlockMutex(pfMutex);
+    }
+    fclose(f);
+    pfDone = true;
+    return 0;
+}
+static void pfJoin() { if (pfThread) { SDL_WaitThread(pfThread, nullptr); pfThread = nullptr; } }
+void pump(size_t maxBytes) {
+    if (!pfMutex) return;
+    size_t done = 0;
+    while (done < maxBytes) {
+        std::pair<int, std::vector<uint8_t>> e;
+        SDL_LockMutex(pfMutex);
+        if (pfReady.empty()) { SDL_UnlockMutex(pfMutex); break; }
+        e = std::move(pfReady.front()); pfReady.erase(pfReady.begin()); pfReadyBytes -= e.second.size();
+        SDL_UnlockMutex(pfMutex);
+        if (!texs.count(e.first)) makeTex(e.first, e.second);
+        done += e.second.size();
+    }
+}
+void prefetchAsync(const std::vector<int>& imgs) {
+    if (!pfMutex) pfMutex = SDL_CreateMutex();
+    pfStop = true; while (pfThread && !pfDone) { pump((size_t)-1); SDL_Delay(1); } pfJoin(); pfStop = false;
+    pump((size_t)-1);
+    pfList.clear();
+    size_t total = texBytes;
+    for (int h : imgs) { const ImgInfo* ii = info(h); if (!ii || texs.count(h)) continue; if (total + ii->sz > TEX_BUDGET) break; total += ii->sz; pfList.push_back(h); }
+    LOG("prefetch %d images\n", (int)pfList.size());
+    if (!pfList.empty()) { pfDone = false; pfThread = SDL_CreateThread(pfMain, "prefetch", nullptr); }
+}
+
+static SDL_Texture* tex(int h) {
+    auto it = texs.find(h);
+    if (it != texs.end()) { lru.erase(it->second.it); lru.push_front(h); it->second.it = lru.begin(); return it->second.t; }
+    const ImgInfo* ii = info(h); if (!ii) return nullptr;
+    std::vector<uint8_t> b = blobOf(h); if (b.empty()) return nullptr;
+    return makeTex(h, b);
+}
+static SDL_Texture* makeTex(int h, std::vector<uint8_t>& b) {
+    const ImgInfo* ii = info(h); if (!ii) return nullptr;
+    int stride = (ii->tw + 7) & ~7;
+    Uint32 fmt = ii->tf == 1 ? SDL_PIXELFORMAT_ABGR8888 : (ii->tf == 2 ? SDL_PIXELFORMAT_RGBA4444 : SDL_PIXELFORMAT_RGB565);
+    int bpp = ii->tf == 1 ? 4 : 2;
+    SDL_Texture* t = SDL_CreateTexture(ren, fmt, SDL_TEXTUREACCESS_STATIC, stride, ii->th);
+    if (!t) { LOG("tex create fail %d: %s\n", h, SDL_GetError()); return nullptr; }
+    SDL_UpdateTexture(t, nullptr, b.data(), stride * bpp);
+    SDL_SetTextureBlendMode(t, ii->tf == 3 ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND);
+    Tex tx; tx.t = t; tx.bytes = (size_t)stride * ii->th * bpp;
+    lru.push_front(h); tx.it = lru.begin();
+    texs[h] = tx; texBytes += tx.bytes;
+    evict();
+    return t;
+}
+
+bool alphaAt(int h, int px, int py) {
+    const ImgInfo* ii = info(h); if (!ii) return false;
+    if (px < 0 || py < 0 || px >= ii->w || py >= ii->h) return false;
+    if (ii->tf == 3) return true;
+    auto it = masks.find(h);
+    if (it == masks.end()) {
+        static size_t maskBytes = 0;
+        if (maskBytes > (40u << 20)) { masks.clear(); maskBytes = 0; }
+        maskBytes += (size_t)ii->tw * ii->th;
+        std::vector<uint8_t> b = blobOf(h);
+        int stride = (ii->tw + 7) & ~7;
+        std::vector<uint8_t> m((size_t)ii->tw * ii->th);
+        for (int y = 0; y < ii->th; y++) for (int x = 0; x < ii->tw; x++) {
+            uint8_t a;
+            if (ii->tf == 1) a = b[((size_t)y * stride + x) * 4 + 3];
+            else { uint16_t v = b[((size_t)y * stride + x) * 2] | (b[((size_t)y * stride + x) * 2 + 1] << 8); a = (v & 15) * 17; }
+            m[(size_t)y * ii->tw + x] = a;
+        }
+        it = masks.emplace(h, std::move(m)).first;
+    }
+    int tx = px * ii->tw / ii->w, ty = py * ii->th / ii->h;
+    return it->second[(size_t)ty * ii->tw + tx] > 8;
+}
+
+// While a frame's textures load, show the game's own loading icon (the "clock" object's animation 12,
+// which the office shows bottom-right as it starts) on black instead of a frozen/black screen.
+static uint64_t loadT0 = 0, loadLast = 0;
+static void applyView();
+void image(int h, float x, float y, float sx, float sy, float angle, int opacity, uint32_t rgb, bool additive);
+static void loadingTick() {
+    if (headSurf || !gApp) return;
+    uint64_t now = SDL_GetTicks64();
+    if (now - loadT0 < 150 || now - loadLast < 60) return;
+    loadLast = now;
+    static std::vector<int> icon; static bool looked = false;
+    if (!looked) {
+        looked = true;
+        for (auto& kv : gApp->ois) {
+            OIDef* d = kv.second;
+            if (!d || d->name != "clock" || !d->anims || d->anims->anims.size() <= 12 || !d->anims->anims[12]) continue;
+            for (auto* dir : d->anims->anims[12]->dirs) if (dir && !dir->frames.empty()) { icon = dir->frames; break; }
+            break;
+        }
+    }
+    SDL_SetRenderTarget(ren, nullptr);
+    SDL_RenderSetScale(ren, 1, 1); SDL_RenderSetViewport(ren, nullptr);
+    SDL_SetRenderDrawColor(ren, 0, 0, 0, 255); SDL_RenderClear(ren);
+    applyView();
+    if (!icon.empty() && plat::optLoadIcon) {
+        int h = icon[(now / 150) % icon.size()];
+        if (texs.count(h) || info(h)) image(h, 972, 739, 1, 1, 0, 255, 0xFFFFFF, false);
+    }
+    SDL_RenderPresent(ren);
+}
+void preload(const std::vector<int>& imgs) {
+    loadT0 = SDL_GetTicks64(); loadLast = 0;
+    if (pfThread) { while (!pfDone) { pump((size_t)-1); loadingTick(); SDL_Delay(1); } pfJoin(); pump((size_t)-1); }
+    size_t total = 0;
+    for (int h : imgs) { const ImgInfo* ii = info(h); if (ii) total += ii->sz; }
+    LOG("frame images %d, %.1f MB\n", (int)imgs.size(), total / 1048576.0);
+    uint64_t t0 = SDL_GetTicks64();
+    size_t loaded = 0;
+    for (int h : imgs) {
+        const ImgInfo* ii = info(h); if (!ii) continue;
+        if (texs.count(h)) continue;
+        if (texBytes + ii->sz > TEX_BUDGET) break;
+        tex(h); loaded += ii->sz;
+        loadingTick();
+    }
+    LOG("preloaded %.1f MB in %d ms (cache %.1f MB)\n", loaded / 1048576.0, (int)(SDL_GetTicks64() - t0), texBytes / 1048576.0);
+}
+
+// Options > Display Mode: FULL stretches 4:3 to the whole screen, the other mode keeps 4:3 with black borders
+static bool letterbox = false;
+static int VX = 0, VW = 960;
+static void applyView() {
+    SDL_RenderSetScale(ren, 1, 1);
+    if (letterbox) { SDL_Rect v = {VX, 0, VW, SH}; SDL_RenderSetViewport(ren, &v); }
+    else SDL_RenderSetViewport(ren, nullptr);
+    SDL_RenderSetScale(ren, scx, scy);
+}
+void setLetterbox(bool on) {
+    letterbox = on;
+    VW = on ? (int)lroundf(SH * (float)AW / AH) : SW; VX = (SW - VW) / 2;
+    scx = (float)VW / AW; scy = (float)SH / AH;
+}
+// screen pixel -> frame coordinates
+void screenToGame(float px, float py, float& x, float& y) { x = (px - VX) * AW / VW; y = py * AH / SH; }
+void touchToGame(float nx, float ny, float& x, float& y) { screenToGame(nx * SW, ny * SH, x, y); }
+void viewSize(int& w, int& h) { w = VW; h = SH; }
+
+static SDL_Texture* rt[2] = {nullptr, nullptr};
+static int rtCur = -1;
+static bool rtFailed = false;
+void begin(int bg) {
+    rtCur = -1;
+    SDL_RenderSetScale(ren, 1, 1);
+    SDL_RenderSetViewport(ren, nullptr);
+    if (letterbox) SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+    else SDL_SetRenderDrawColor(ren, (bg >> 16) & 255, (bg >> 8) & 255, bg & 255, 255);
+    SDL_RenderClear(ren);
+    applyView();
+    if (letterbox) rect(0, 0, AW, AH, (uint32_t)bg, 255);
+}
+void end() {
+    if (rtCur >= 0) {
+        SDL_SetRenderTarget(ren, nullptr);
+        applyView();
+        SDL_RenderSetScale(ren, 1, 1);
+        SDL_Rect src = {0, 0, VW, SH};
+        SDL_RenderCopy(ren, rt[rtCur], &src, nullptr);
+        SDL_RenderSetScale(ren, scx, scy);
+        rtCur = -1;
+    }
+    if (!headSurf) SDL_RenderPresent(ren);
+}
+// Start capturing the frame into an offscreen texture (call right after begin when a warp will follow)
+void beginCapture(int bg) {
+    if (rtFailed) return;
+    for (int i = 0; i < 2; i++) if (!rt[i]) {
+        rt[i] = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, SW, SH);
+        if (!rt[i]) { rtFailed = true; LOG("render target failed: %s\n", SDL_GetError()); return; }
+    }
+    rtCur = 0;
+    SDL_SetRenderTarget(ren, rt[0]);
+    SDL_RenderSetScale(ren, scx, scy);
+    SDL_SetRenderDrawColor(ren, (bg >> 16) & 255, (bg >> 8) & 255, bg & 255, 255);
+    SDL_RenderClear(ren);
+}
+// FNaF 3 office "panorama" warp (port of panorama_ext_frag.fsh, horizontal direction)
+void panorama(float fB) {
+    if (rtCur < 0) return;
+    int src = rtCur, dst = 1 - rtCur;
+    SDL_SetRenderTarget(ren, rt[dst]);
+    SDL_RenderSetScale(ren, 1, 1);
+    SDL_SetTextureBlendMode(rt[src], SDL_BLENDMODE_NONE);
+    const int strip = 4;
+    for (int x = 0; x < VW; x += strip) {
+        float sx = (x + strip * 0.5f) / VW;
+        float fC = 1.0f + sinf(sx * 3.1415f) * fB - fB;
+        SDL_Rect s = {x, (int)((1.0f - fC) * 0.5f * SH), strip, std::max(1, (int)(fC * SH))};
+        SDL_Rect d = {x, 0, strip, SH};
+        SDL_RenderCopy(ren, rt[src], &s, &d);
+    }
+    SDL_RenderSetScale(ren, scx, scy);
+    rtCur = dst;
+}
+
+void image(int h, float x, float y, float sx, float sy, float angle, int opacity, uint32_t rgb, bool additive) {
+    if (opacity <= 0 || sx == 0 || sy == 0) return;
+    const ImgInfo* ii = info(h); if (!ii) return;
+    SDL_Texture* t = tex(h); if (!t) return;
+    float asx = fabsf(sx), asy = fabsf(sy);
+    SDL_FRect d; d.w = ii->w * asx; d.h = ii->h * asy;
+    float hx = ii->hx * asx, hy = ii->hy * asy;
+    int flip = 0;
+    if (sx < 0) { flip |= SDL_FLIP_HORIZONTAL; hx = d.w - hx; }
+    if (sy < 0) { flip |= SDL_FLIP_VERTICAL; hy = d.h - hy; }
+    d.x = x - hx; d.y = y - hy;
+    if (angle == 0 && (d.x > AW || d.y > AH || d.x + d.w < 0 || d.y + d.h < 0)) return;
+    SDL_Rect s = {0, 0, ii->tw, ii->th};
+    SDL_SetTextureAlphaMod(t, (Uint8)std::min(255, opacity));
+    SDL_SetTextureColorMod(t, (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
+    if (additive) SDL_SetTextureBlendMode(t, SDL_BLENDMODE_ADD);
+    else SDL_SetTextureBlendMode(t, (ii->tf == 3 && opacity >= 255) ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND);
+    if (angle != 0 || flip) {
+        SDL_FPoint c = {hx, hy};
+        SDL_RenderCopyExF(ren, t, &s, &d, -angle, &c, (SDL_RendererFlip)flip);
+    } else SDL_RenderCopyF(ren, t, &s, &d);
+}
+
+void clip(int x, int y, int w, int h) { SDL_Rect r = {x, y, w, h}; SDL_RenderSetClipRect(ren, &r); }
+void noclip() { SDL_RenderSetClipRect(ren, nullptr); }
+void rect(int x, int y, int w, int h, uint32_t rgb, int opacity) {
+    SDL_SetRenderDrawBlendMode(ren, opacity < 255 ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
+    SDL_SetRenderDrawColor(ren, (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, (Uint8)opacity);
+    SDL_FRect r = {(float)x, (float)y, (float)w, (float)h};
+    SDL_RenderFillRectF(ren, &r);
+}
+
+// ---- fonts
+struct TTF { std::vector<uint8_t> data; stbtt_fontinfo info; bool ok = false; };
+static TTF ttfs[7];   // 0 sans, 1 sans bold, 2 mono, 3 mono bold, 4-6 CJK fallback (JP, KR, SC) for subtitles
+static TTF& ttf(int k) {
+    static const char* files[7] = {"fonts/DejaVuSans.ttf", "fonts/DejaVuSans-Bold.ttf", "fonts/DejaVuSansMono.ttf", "fonts/DejaVuSansMono-Bold.ttf",
+                                   "fonts/NotoSansCJKJP-subtitles.otf", "fonts/NotoSansCJKKR-subtitles.otf", "fonts/NotoSansCJKSC-subtitles.otf"};
+    TTF& t = ttfs[k];
+    if (!t.ok && t.data.empty()) {
+        t.data = readFile(font_path(files[k]));
+        if (!t.data.empty() && stbtt_InitFont(&t.info, t.data.data(), 0)) t.ok = true;
+        else LOG("font load fail %s\n", files[k]);
+    }
+    return t;
+}
+static void fontFor(int font, int& k, float& px) {
+    k = 0; px = font == -1 ? 34.f : 16.f;
+    if (font <= -100) { int v = -font - 100; px = (float)(v >> 1); k = v & 1; return; }
+    if (fontDefs) {
+        auto it = fontDefs->find(font);
+        if (it != fontDefs->end()) {
+            px = (float)it->second.height;
+            bool bold = it->second.weight >= 600;
+            std::string f = lower(it->second.face);
+            bool mono = f.find("consolas") != std::string::npos || f.find("computers") != std::string::npos || f.find("courier") != std::string::npos;
+            k = (mono ? 2 : 0) + (bold ? 1 : 0);
+        }
+    }
+}
+static std::vector<uint32_t> utf8cps(const std::string& s) {
+    std::vector<uint32_t> v;
+    for (size_t i = 0; i < s.size();) {
+        unsigned char c = s[i];
+        uint32_t cp; int n;
+        if (c < 0x80) { cp = c; n = 1; } else if ((c >> 5) == 6) { cp = c & 31; n = 2; } else if ((c >> 4) == 14) { cp = c & 15; n = 3; } else { cp = c & 7; n = 4; }
+        for (int k = 1; k < n && i + k < s.size(); k++) cp = (cp << 6) | (s[i + k] & 63);
+        v.push_back(cp); i += n;
+    }
+    return v;
+}
+struct Line { std::vector<uint32_t> cps; float w; };
+// glyphs the main font lacks (Japanese, Korean, Chinese) come from a CJK font; which one depends on the text's script
+static int cjkPref = 6;
+static void detectCJK(const std::string& s) {
+    for (uint32_t cp : utf8cps(s)) {
+        if ((cp >= 0x3040 && cp < 0x3100) || (cp >= 0x31F0 && cp < 0x3200)) { cjkPref = 4; return; }        // kana -> Japanese
+        if ((cp >= 0xAC00 && cp < 0xD7B0) || (cp >= 0x1100 && cp < 0x1200) || (cp >= 0x3130 && cp < 0x3190)) { cjkPref = 5; return; }   // hangul -> Korean
+    }
+}
+static TTF& pick(TTF& t, uint32_t cp, float& scale) {
+    if (cp < 0x2000 || stbtt_FindGlyphIndex(&t.info, (int)cp)) return t;
+    for (int i = 0; i < 3; i++) {
+        TTF& c = ttf(i == 0 ? cjkPref : (i == 1 ? (cjkPref == 4 ? 6 : 4) : (cjkPref == 5 ? 6 : 5)));
+        if (c.ok && stbtt_FindGlyphIndex(&c.info, (int)cp)) {
+            scale = scale / stbtt_ScaleForMappingEmToPixels(&t.info, 1.f) * stbtt_ScaleForMappingEmToPixels(&c.info, 1.f);
+            return c;
+        }
+    }
+    return t;
+}
+static float advance(TTF& t0, float scale, uint32_t cp, uint32_t next) {
+    float sc = scale; TTF& t = pick(t0, cp, sc);
+    int adv, lsb; stbtt_GetCodepointHMetrics(&t.info, cp, &adv, &lsb);
+    float a = adv * sc;
+    if (next && &t == &t0) a += stbtt_GetCodepointKernAdvance(&t.info, cp, next) * sc;
+    return a;
+}
+static std::vector<Line> layout(TTF& t, float scale, const std::string& s, int maxW) {
+    std::vector<Line> lines;
+    auto cps = utf8cps(s);
+    Line cur; cur.w = 0;
+    size_t lastSpace = (size_t)-1; float wAtSpace = 0;
+    for (size_t i = 0; i < cps.size(); i++) {
+        uint32_t cp = cps[i];
+        if (cp == '\r') continue;
+        if (cp == '\n') { lines.push_back(cur); cur = Line(); cur.w = 0; lastSpace = (size_t)-1; continue; }
+        float a = advance(t, scale, cp, i + 1 < cps.size() ? cps[i + 1] : 0);
+        if (maxW > 0 && cur.w + a > maxW && !cur.cps.empty()) {
+            if (lastSpace != (size_t)-1 && lastSpace < cur.cps.size()) {
+                Line nl; nl.cps.assign(cur.cps.begin() + lastSpace + 1, cur.cps.end());
+                nl.w = cur.w - wAtSpace;
+                cur.cps.resize(lastSpace); cur.w = wAtSpace - advance(t, scale, ' ', 0);
+                lines.push_back(cur); cur = nl;
+            } else { lines.push_back(cur); cur = Line(); cur.w = 0; }
+            lastSpace = (size_t)-1;
+        }
+        if (cp == ' ') { lastSpace = cur.cps.size(); wAtSpace = cur.w + a; }
+        cur.cps.push_back(cp); cur.w += a;
+    }
+    lines.push_back(cur);
+    return lines;
+}
+struct TextTex { SDL_Texture* t; int w, h; uint64_t used; };
+static std::unordered_map<std::string, TextTex> textCache;
+static uint64_t textClock = 0;
+
+static void renderLines(TTF& t, float px, std::vector<Line>& lines, std::vector<uint8_t>& buf, int W, int H, int flags, int lineH, float asc) {
+    float scale = stbtt_ScaleForMappingEmToPixels(&t.info, px);
+    int totalH = (int)lines.size() * lineH;
+    int y0 = 0;
+    if (flags & 4) y0 = (H - totalH) / 2; else if (flags & 8) y0 = H - totalH;
+    for (size_t li = 0; li < lines.size(); li++) {
+        Line& L = lines[li];
+        float x = 0;
+        if (flags & 1) x = (W - L.w) / 2; else if (flags & 2) x = W - L.w;
+        int base = y0 + (int)(li * lineH + asc);
+        for (size_t i = 0; i < L.cps.size(); i++) {
+            uint32_t cp = L.cps[i];
+            float gs = scale; TTF& gf = pick(t, cp, gs);
+            int x0, yy0, x1, yy1;
+            stbtt_GetCodepointBitmapBox(&gf.info, cp, gs, gs, &x0, &yy0, &x1, &yy1);
+            int gw = x1 - x0, gh = yy1 - yy0;
+            if (gw > 0 && gh > 0) {
+                std::vector<uint8_t> g((size_t)gw * gh);
+                stbtt_MakeCodepointBitmap(&gf.info, g.data(), gw, gh, gw, gs, gs, cp);
+                int ox = (int)lroundf(x) + x0, oy = base + yy0;
+                for (int yy = 0; yy < gh; yy++) for (int xx = 0; xx < gw; xx++) {
+                    int X = ox + xx, Y = oy + yy;
+                    if (X < 0 || Y < 0 || X >= W || Y >= H) continue;
+                    uint8_t& d = buf[(size_t)Y * W + X];
+                    d = std::max(d, g[(size_t)yy * gw + xx]);
+                }
+            }
+            x += advance(t, scale, cp, i + 1 < L.cps.size() ? L.cps[i + 1] : 0);
+        }
+    }
+}
+
+void measureSized(int size, bool bold, const std::string& s, int maxW, int& w, int& h) {
+    TTF& t = ttf(bold ? 1 : 0); w = h = 0; if (!t.ok) return;
+    detectCJK(s);
+    float scale = stbtt_ScaleForMappingEmToPixels(&t.info, (float)size);
+    auto lines = layout(t, scale, s, maxW);
+    int asc, desc, gap; stbtt_GetFontVMetrics(&t.info, &asc, &desc, &gap);
+    int lineH = (int)ceilf((asc - desc + gap) * scale);
+    float mw = 0; for (auto& l : lines) mw = std::max(mw, l.w);
+    w = (int)ceilf(mw); h = lineH * (int)lines.size();
+}
+void measure(int font, const std::string& s, int& w, int& h) {
+    int k; float px; fontFor(font, k, px);
+    measureSized((int)px, k & 1, s, 0, w, h);
+}
+
+void text(int font, const std::string& s, int x, int y, int w, int h, uint32_t rgb, int flags, int opacity) {
+    if (s.empty() || opacity <= 0) return;
+    int k; float px; fontFor(font, k, px);
+    TTF& t = ttf(k); if (!t.ok) return;
+    if (w <= 0) w = 2048; if (h <= 0) h = (int)px * 2;
+    char keyb[64]; snprintf(keyb, sizeof keyb, "%d|%d|%d|%d|", font, w, h, flags);
+    std::string key = keyb + s;
+    auto it = textCache.find(key);
+    if (it == textCache.end()) {
+        if (textCache.size() > 96) {
+            auto oldest = textCache.begin();
+            for (auto i2 = textCache.begin(); i2 != textCache.end(); ++i2) if (i2->second.used < oldest->second.used) oldest = i2;
+            SDL_DestroyTexture(oldest->second.t); textCache.erase(oldest);
+        }
+        detectCJK(s);
+        float scale = stbtt_ScaleForMappingEmToPixels(&t.info, px);
+        int asc, desc, gap; stbtt_GetFontVMetrics(&t.info, &asc, &desc, &gap);
+        int lineH = (int)ceilf((asc - desc + gap) * scale);
+        auto lines = layout(t, scale, s, w);
+        std::vector<uint8_t> a((size_t)w * h, 0);
+        renderLines(t, px, lines, a, w, h, flags, lineH, asc * scale);
+        std::vector<uint32_t> rgba((size_t)w * h);
+        for (size_t i = 0; i < a.size(); i++) rgba[i] = 0x00FFFFFFu | ((uint32_t)a[i] << 24);
+        SDL_Texture* tt = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, w, h);
+        if (!tt) return;
+        SDL_UpdateTexture(tt, nullptr, rgba.data(), w * 4);
+        SDL_SetTextureBlendMode(tt, SDL_BLENDMODE_BLEND);
+        it = textCache.emplace(key, TextTex{tt, w, h, 0}).first;
+    }
+    it->second.used = ++textClock;
+    SDL_SetTextureColorMod(it->second.t, (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
+    SDL_SetTextureAlphaMod(it->second.t, (Uint8)opacity);
+    SDL_FRect d = {(float)x, (float)y, (float)it->second.w, (float)it->second.h};
+    SDL_RenderCopyF(ren, it->second.t, nullptr, &d);
+}
+
+void screenshot(const char* path) {
+    int w = SW, h = SH;
+    std::vector<uint8_t> px((size_t)w * h * 4);
+    SDL_RenderSetScale(ren, 1, 1);
+    SDL_RenderSetViewport(ren, nullptr);
+    SDL_RenderReadPixels(ren, nullptr, SDL_PIXELFORMAT_ABGR8888, px.data(), w * 4);
+    applyView();
+    stbi_write_png(path, w, h, 4, px.data(), w * 4);
+}
+void setPerspective(bool, float) {}
+}  // namespace gfx
+
+// ------------------------------------------------------------ audio
+namespace snd {
+static SDL_AudioDeviceID dev = 0;
+static const int NCH = 48;
+static const int OUT_RATE = 44100;
+struct Sample { std::vector<uint8_t> ogg; int rate = 0, channels = 0; bool ok = false; };
+static std::vector<Sample> samples;
+struct Chan {
+    int sound = -1; stb_vorbis* v = nullptr; int loops = 1; int vol = 100; bool paused = false;
+    int rate = 44100, nch = 1; short buf[4096]; int bufN = 0, bufPos = 0; uint32_t frac = 0; int64_t played = 0;
+    bool active() const { return v != nullptr; }
+};
+static Chan ch[NCH];
+static int mainVol = 100;
+static std::vector<int> pendingStops;
+
+static void closeChan(Chan& c) { if (c.v) { stb_vorbis_close(c.v); c.v = nullptr; } c.sound = -1; c.bufN = c.bufPos = 0; }
+
+static bool refill(Chan& c) {
+    int n = stb_vorbis_get_samples_short_interleaved(c.v, c.nch, c.buf, 4096);
+    if (n <= 0) {
+        if (c.loops == 0 || c.loops > 1) {
+            if (c.loops > 1) c.loops--;
+            stb_vorbis_seek_start(c.v);
+            n = stb_vorbis_get_samples_short_interleaved(c.v, c.nch, c.buf, 4096);
+            if (n <= 0) return false;
+            c.played = 0;
+        } else return false;
+    }
+    c.bufN = n; c.bufPos = 0;
+    return true;
+}
+
+static void mix(void*, Uint8* stream, int len) {
+    int frames = len / 4;
+    static std::vector<int> acc; acc.assign(frames * 2, 0);
+    for (int i = 0; i < NCH; i++) {
+        Chan& c = ch[i];
+        if (!c.v || c.paused) continue;
+        int vol = c.vol * mainVol / 100;
+        uint32_t step = (uint32_t)(((uint64_t)c.rate << 16) / OUT_RATE);
+        bool alive = true;
+        for (int f = 0; f < frames; f++) {
+            if (c.bufPos >= c.bufN) { if (!refill(c)) { alive = false; break; } }
+            int l, r;
+            if (c.nch >= 2) { l = c.buf[c.bufPos * 2]; r = c.buf[c.bufPos * 2 + 1]; }
+            else { l = r = c.buf[c.bufPos]; }
+            acc[f * 2] += l * vol / 100; acc[f * 2 + 1] += r * vol / 100;
+            c.frac += step;
+            int adv = c.frac >> 16; c.frac &= 0xFFFF;
+            c.bufPos += adv; c.played += adv;
+        }
+        if (!alive) closeChan(c);
+    }
+    int16_t* out = (int16_t*)stream;
+    for (int i = 0; i < frames * 2; i++) { int v = acc[i]; out[i] = (int16_t)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v)); }
+}
+
+static void loadSamples();
+bool init() {
+    SDL_AudioSpec want = {}, have = {};
+    want.freq = OUT_RATE; want.format = AUDIO_S16SYS; want.channels = 2; want.samples = 1024; want.callback = mix;
+    dev = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
+    if (!dev) { LOG("audio open failed: %s\n", SDL_GetError()); }
+    loadSamples();
+    if (dev) SDL_PauseAudioDevice(dev, 0);
+    return true;
+}
+void initSilent() { loadSamples(); }
+void advance(int ms) {
+    int frames = OUT_RATE * ms / 1000;
+    std::vector<uint8_t> tmp(frames * 4);
+    mix(nullptr, tmp.data(), (int)tmp.size());
+}
+static void loadSamples() {
+    samples.resize(256);
+    for (int i = 0; i < 256; i++) {
+        char n[64]; snprintf(n, sizeof n, "snd/s%04d.ogg", i);
+        samples[i].ogg = readFile(data_path(n));
+        if (!samples[i].ogg.empty()) {
+            int err; stb_vorbis* v = stb_vorbis_open_memory(samples[i].ogg.data(), (int)samples[i].ogg.size(), &err, nullptr);
+            if (v) { stb_vorbis_info inf = stb_vorbis_get_info(v); samples[i].rate = inf.sample_rate; samples[i].channels = inf.channels; samples[i].ok = true; stb_vorbis_close(v); }
+        }
+    }
+}
+void shutdown() { if (dev) SDL_CloseAudioDevice(dev); }
+
+void play(int sound, int channel, int loops, int volume) {
+    if (sound < 0 || sound >= (int)samples.size() || !samples[sound].ok) { LOG("missing sound %d\n", sound); return; }
+    if (getenv("FNAF_SNDLOG")) LOG("snd play %d ch %d\n", sound, channel);
+    SDL_LockAudioDevice(dev);
+    if (channel < 0 || channel >= 32) {
+        channel = -1;
+        for (int i = 32; i < NCH; i++) if (!ch[i].v) { channel = i; break; }
+        if (channel < 0) channel = 32;
+        ch[channel].vol = 100;
+    }
+    Chan& c = ch[channel];
+    closeChan(c);
+    int err;
+    c.v = stb_vorbis_open_memory(samples[sound].ogg.data(), (int)samples[sound].ogg.size(), &err, nullptr);
+    if (c.v) {
+        c.sound = sound; c.loops = loops; c.paused = false; c.rate = samples[sound].rate; c.nch = samples[sound].channels;
+        c.frac = 0; c.played = 0; c.bufN = c.bufPos = 0;
+        if (volume >= 0) c.vol = volume;
+    }
+    SDL_UnlockAudioDevice(dev);
+}
+void stopSound(int sound) { SDL_LockAudioDevice(dev); for (auto& c : ch) if (c.sound == sound) closeChan(c); SDL_UnlockAudioDevice(dev); }
+void stopChannel(int i) { if (i < 0 || i >= NCH) return; if (getenv("FNAF_SNDLOG")) LOG("snd stop ch %d\n", i); SDL_LockAudioDevice(dev); closeChan(ch[i]); SDL_UnlockAudioDevice(dev); }
+void stopAll() { if (getenv("FNAF_SNDLOG")) LOG("snd stopAll\n"); SDL_LockAudioDevice(dev); for (auto& c : ch) closeChan(c); SDL_UnlockAudioDevice(dev); }
+void setChannelVolume(int i, int v) { if (i < 0 || i >= NCH) return; ch[i].vol = std::max(0, std::min(100, v)); }
+void setMainVolume(int v) { mainVol = std::max(0, std::min(100, v)); }
+bool channelPlaying(int i) { if (i < 0 || i >= NCH) return false; return ch[i].v != nullptr && !ch[i].paused; }
+bool channelPaused(int i) { if (i < 0 || i >= NCH) return false; return ch[i].v != nullptr && ch[i].paused; }
+void pauseChannel(int i, bool p) { if (i < 0 || i >= NCH) return; ch[i].paused = p; }
+void pauseAll(bool p) { for (auto& c : ch) c.paused = p; }
+void pauseDevice(bool p) { if (dev) SDL_PauseAudioDevice(dev, p ? 1 : 0); }   // pause menu: freeze every sound as it is
+int channelPos(int i) { if (i < 0 || i >= NCH || !ch[i].v) return 0; return (int)(ch[i].played * 1000 / std::max(1, ch[i].rate)); }
+int channelSound(int i) { if (i < 0 || i >= NCH) return -1; return ch[i].sound; }
+bool soundPlaying(int s) { for (auto& c : ch) if (c.sound == s && c.v) return true; return false; }
+}  // namespace snd
+
+// ------------------------------------------------------------ input
+namespace plat {
+static std::vector<Touch> tch;
+static std::vector<int> newT, endT;
+static int mx = 0, my = 0; static bool mdown = false, mclick = false, quitReq = false;
+static bool vk[256];
+static SDL_GameController* pad = nullptr;
+struct PadState; extern float curX, curY; extern bool cursorMode;
+struct PadState { bool up = 0, down = 0, left = 0, right = 0, cross = 0, circle = 0, square = 0, triangle = 0, l1 = 0, r1 = 0, start = 0, select = 0; };
+PadState pad_, prevPad;
+float curX = 512, curY = 384; bool cursorMode = false;
+
+// ---- button mapping (Options > Button Mapping). Physical buttons: 0 cross, 1 circle, 2 square, 3 triangle, 4 L, 5 R, 6 Select, -1 none
+enum { A_CAMS, A_PANEL, A_LOOKL, A_LOOKR, A_MUTE, A_PLAY, A_MAP, A_CAMCLOSE, A_CONFIRM, A_PCLOSE, A_FIRE1, A_FIRE2, A_CURSOR, A_SECRET, A_COUNT };
+const int kClassic[A_COUNT] = {1, 0, 4, 5, 2, 0, 3, 1, 0, 1, 0, 1, 5, 2};
+bool cursorAllowed = true;        // the right-stick cursor is off in the office (everything there is on buttons)
+const char* kActName[A_COUNT] = {
+    "Office: open cameras", "Office: system restart panel", "Office: look left", "Office: look right", "Mute call",
+    "Cameras: Play Audio / seal vent", "Cameras: map toggle", "Cameras: close", "Panel: confirm", "Panel: close",
+    "Minigames: action 1", "Minigames: action 2", "Cursor tap (with right stick, not in office)",
+    "Secrets (hidden minigames)"};
+const char* kBtnName[7] = {"\u2715", "\u25CB", "\u25A1", "\u25B3", "L", "R", "SELECT"};
+int bindPreset = 0;               // 0 classic, 1 custom
+int bindCustom[A_COUNT];
+// Extra Options (things the Android release doesn't have): camera arrows follow the map (1) or cycle (0),
+// right-stick cursor, menu blips, title-screen credit, loading icon
+int optCamMap = 1, optStick = 1, optMenuSnd = 1, optCredit = 1, optLoadIcon = 1, optCRT = 0, optPcAnim = 1;
+static bool physBtn(const PadState& p, int b) {
+    switch (b) { case 0: return p.cross; case 1: return p.circle; case 2: return p.square; case 3: return p.triangle;
+                 case 4: return p.l1; case 5: return p.r1; case 6: return p.select; default: return false; }
+}
+int bindOf(int a) { return bindPreset ? bindCustom[a] : kClassic[a]; }
+bool actHeld(int a) { return physBtn(pad_, bindOf(a)); }
+bool actPressed(int a) { int b = bindOf(a); return physBtn(pad_, b) && !physBtn(prevPad, b); }
+std::string bindFile();
+void loadBindings() {
+    memcpy(bindCustom, kClassic, sizeof bindCustom);
+    FILE* f = fopen(bindFile().c_str(), "r"); if (!f) return;
+    int p = 0; if (fscanf(f, "preset %d", &p) == 1) bindPreset = p ? 1 : 0;
+    for (int i = 0; i < A_COUNT; i++) { int b; if (fscanf(f, " %d", &b) != 1) break; bindCustom[i] = (b >= -1 && b < 7) ? b : kClassic[i]; }
+    int e[7];
+    int n = fscanf(f, " extra %d %d %d %d %d %d %d", &e[0], &e[1], &e[2], &e[3], &e[4], &e[5], &e[6]);
+    if (n >= 5) { optCamMap = !!e[0]; optStick = !!e[1]; optMenuSnd = !!e[2]; optCredit = !!e[3]; optLoadIcon = !!e[4]; }
+    if (n >= 6) optCRT = !!e[5];
+    if (n >= 7) optPcAnim = !!e[6];
+    fclose(f);
+}
+void saveBindings() {
+    FILE* f = fopen(bindFile().c_str(), "w"); if (!f) return;
+    fprintf(f, "preset %d\n", bindPreset);
+    for (int i = 0; i < A_COUNT; i++) fprintf(f, "%d ", bindCustom[i]);
+    fprintf(f, "\nextra %d %d %d %d %d %d %d\n", optCamMap, optStick, optMenuSnd, optCredit, optLoadIcon, optCRT, optPcAnim); fclose(f);
+}
+static int AW = 1024, AH = 768;
+const std::vector<Touch>& touches() { return tch; }
+std::vector<int>& newTouches() { return newT; }
+std::vector<int>& endedTouches() { return endT; }
+int mouseX() { return mx; }
+int mouseY() { return my; }
+bool mouseDown() { return mdown; }
+bool mouseClicked() { bool c = mclick; return c; }
+bool keyDown(int k) { return k >= 0 && k < 256 && vk[k]; }
+bool keyPressed(int k) { return false; }
+bool quitRequested() { return quitReq; }
+void vibrate(int ms) { if (pad && ms > 0) SDL_GameControllerRumble(pad, 0xC000, 0xC000, (Uint32)std::min(ms, 2000)); }   // PS TV controllers; no motor on the handheld
+
+std::map<int, std::pair<float, float>> lastPos;
+static void touchDown(int id, float x, float y) {
+    for (auto& t : tch) if (t.id == id) return;
+    lastPos[id] = {x, y};
+    tch.push_back({id, x, y, true}); newT.push_back(id);
+    if (tch.size() == 1) { mx = (int)x; my = (int)y; mdown = true; mclick = true; }
+}
+static void touchMove(int id, float x, float y) {
+    lastPos[id] = {x, y};
+    for (size_t i = 0; i < tch.size(); i++) if (tch[i].id == id) { tch[i].x = x; tch[i].y = y; if (i == 0) { mx = (int)x; my = (int)y; } }
+}
+static void touchUp(int id) {
+    for (size_t i = 0; i < tch.size(); i++) if (tch[i].id == id) {
+        tch.erase(tch.begin() + i); endT.push_back(id);
+        if (i == 0) mdown = !tch.empty();
+        break;
+    }
+}
+
+// scripted input for headless testing: lines "ms tap x y" / "ms down x y" / "ms up" / "ms key vk 0/1" / "ms shot file"
+struct ScriptEv { int t; std::string cmd; int a, b; std::string s; };
+static std::vector<ScriptEv> script; static size_t scriptPos = 0;
+void loadScript(const char* p) {
+    FILE* f = fopen(p, "r"); if (!f) return;
+    char line[512];
+    while (fgets(line, sizeof line, f)) {
+        ScriptEv e{}; char cmd[32] = {0}, s[256] = {0};
+        int n = sscanf(line, "%d %31s %255s", &e.t, cmd, s);
+        if (n < 2) continue;
+        e.cmd = cmd; e.s = s;
+        sscanf(line, "%*d %*s %d %d", &e.a, &e.b);
+        script.push_back(e);
+    }
+    fclose(f);
+}
+int scriptGoto = -1; std::string scriptCset;
+bool scriptStep(int64_t tms, bool& wantShot, std::string& shotName) {
+    while (scriptPos < script.size() && script[scriptPos].t <= tms) {
+        ScriptEv& e = script[scriptPos++];
+        if (e.cmd == "tap") { touchDown(9000 + (int)scriptPos, (float)e.a, (float)e.b); touchUp(9000 + (int)scriptPos); }
+        else if (e.cmd == "down") touchDown(1, (float)e.a, (float)e.b);
+        else if (e.cmd == "move") touchMove(1, (float)e.a, (float)e.b);
+        else if (e.cmd == "up") touchUp(1);
+        else if (e.cmd == "key") { if (e.a >= 0 && e.a < 256) vk[e.a] = e.b != 0; }
+        else if (e.cmd == "shot") { wantShot = true; shotName = e.s; }
+        else if (e.cmd == "dump") { wantShot = true; shotName = "DUMP"; }
+        else if (e.cmd == "quit") quitReq = true;
+        else if (e.cmd == "goto") scriptGoto = e.a;   // test: jump to frame (keeps globals)
+        else if (e.cmd == "cset") { scriptCset = e.s; for (char& ch : scriptCset) if (ch == '_') ch = ' '; }   // test: "cset name=value,..." (_ = space)
+        else if (e.cmd == "pad") {
+            bool* f[] = {&pad_.up, &pad_.down, &pad_.left, &pad_.right, &pad_.cross, &pad_.circle, &pad_.square, &pad_.triangle, &pad_.l1, &pad_.r1, &pad_.start, &pad_.select};
+            if (e.a >= 0 && e.a < 12) *f[e.a] = e.b != 0;
+        }
+    }
+    return scriptPos >= script.size();
+}
+
+void pollInput() {
+    mclick = false;
+    SDL_Event ev;
+    while (SDL_PollEvent(&ev)) {
+        switch (ev.type) {
+            case SDL_QUIT: quitReq = true; break;
+            case SDL_FINGERDOWN:
+#ifdef __vita__
+                if (ev.tfinger.touchId != 1) break;   // front panel only
+#endif
+                { float gx, gy; gfx::touchToGame(ev.tfinger.x, ev.tfinger.y, gx, gy); touchDown((int)ev.tfinger.fingerId, gx, gy); } cursorMode = false; break;
+            case SDL_FINGERMOTION:
+#ifdef __vita__
+                if (ev.tfinger.touchId != 1) break;
+#endif
+                { float gx, gy; gfx::touchToGame(ev.tfinger.x, ev.tfinger.y, gx, gy); touchMove((int)ev.tfinger.fingerId, gx, gy); } break;
+            case SDL_FINGERUP:
+#ifdef __vita__
+                if (ev.tfinger.touchId != 1) break;
+#endif
+                touchUp((int)ev.tfinger.fingerId); break;
+#ifndef __vita__
+            case SDL_MOUSEBUTTONDOWN: if (ev.button.which != SDL_TOUCH_MOUSEID) { float gx, gy; gfx::screenToGame((float)ev.button.x, (float)ev.button.y, gx, gy); touchDown(-1, gx, gy); } break;
+            case SDL_MOUSEMOTION: if (ev.motion.which != SDL_TOUCH_MOUSEID) { float gx, gy; gfx::screenToGame((float)ev.motion.x, (float)ev.motion.y, gx, gy); touchMove(-1, gx, gy); } break;
+            case SDL_MOUSEBUTTONUP: if (ev.button.which != SDL_TOUCH_MOUSEID) touchUp(-1); break;
+            case SDL_KEYDOWN: case SDL_KEYUP: {
+                bool d = ev.type == SDL_KEYDOWN; SDL_Keycode k = ev.key.keysym.sym;
+                int v = -1;
+                if (k >= 'a' && k <= 'z') v = k - 32; else if (k == SDLK_RETURN) v = 13; else if (k == SDLK_ESCAPE) v = 27;
+                else if (k == SDLK_UP) v = 38; else if (k == SDLK_DOWN) v = 40; else if (k == SDLK_LEFT) v = 37; else if (k == SDLK_RIGHT) v = 39; else if (k == SDLK_DELETE) v = 46;
+                if (v >= 0) vk[v] = d;
+                break;
+            }
+#endif
+            case SDL_CONTROLLERDEVICEADDED: if (!pad) pad = SDL_GameControllerOpen(ev.cdevice.which); break;
+            default: break;
+        }
+    }
+    if (pad) {
+        auto B = [&](SDL_GameControllerButton b) { return SDL_GameControllerGetButton(pad, b) != 0; };
+        int lx = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX), ly = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY);
+        int rx = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX), ry = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY);
+        PadState n;
+        n.up = B(SDL_CONTROLLER_BUTTON_DPAD_UP) || ly < -12000; n.down = B(SDL_CONTROLLER_BUTTON_DPAD_DOWN) || ly > 12000;
+        n.left = B(SDL_CONTROLLER_BUTTON_DPAD_LEFT) || lx < -12000; n.right = B(SDL_CONTROLLER_BUTTON_DPAD_RIGHT) || lx > 12000;
+        n.cross = B(SDL_CONTROLLER_BUTTON_A); n.circle = B(SDL_CONTROLLER_BUTTON_B);
+        n.square = B(SDL_CONTROLLER_BUTTON_X); n.triangle = B(SDL_CONTROLLER_BUTTON_Y);
+        n.l1 = B(SDL_CONTROLLER_BUTTON_LEFTSHOULDER); n.r1 = B(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
+        n.start = B(SDL_CONTROLLER_BUTTON_START); n.select = B(SDL_CONTROLLER_BUTTON_BACK);
+        prevPad = pad_; pad_ = n;
+        vk['W'] = n.up; vk['S'] = n.down; vk['A'] = n.left; vk['D'] = n.right;
+        vk[38] = n.up; vk[40] = n.down; vk[37] = n.left; vk[39] = n.right;
+        vk[13] = n.cross;
+        vk[27] = n.start;
+        // right stick moves a virtual cursor; R1 taps at it (not in the office, where R looks right)
+        if (!cursorAllowed) { rx = ry = 0; if (cursorMode) { cursorMode = false; touchUp(-7); } }
+        if (abs(rx) > 14000 || abs(ry) > 14000) {
+            cursorMode = true;
+            curX += rx / 32768.f * 14.f; curY += ry / 32768.f * 14.f;
+            curX = std::max(0.f, std::min((float)AW - 1, curX)); curY = std::max(0.f, std::min((float)AH - 1, curY));
+            touchMove(-7, curX, curY);
+            if (tch.empty() || tch[0].id == -7) { mx = (int)curX; my = (int)curY; }
+        }
+        bool ct = cursorAllowed && physBtn(n, bindOf(A_CURSOR)), cp = cursorAllowed && physBtn(prevPad, bindOf(A_CURSOR));
+        if (ct && !cp) { cursorMode = true; touchDown(-7, curX, curY); }
+        if (!ct && cp) touchUp(-7);
+    }
+}
+void tapAt(int id, float x, float y) { touchDown(id, x, y); touchUp(id); }
+// hide all input from the game (used while the port's own menu is open)
+void blockInput() {
+    for (auto& t : tch) endT.push_back(t.id);
+    tch.clear(); newT.clear(); mdown = false; mclick = false;
+    for (bool& b : vk) b = false;
+}
+void holdAt(int id, float x, float y, bool on) {
+    bool has = false; for (auto& t : tch) if (t.id == id) has = true;
+    if (on && !has) touchDown(id, x, y);
+    else if (on) touchMove(id, x, y);
+    else if (!on && has) touchUp(id);
+}
+bool cursorVisible() { return cursorMode; }
+int cursorX() { return (int)curX; }
+int cursorY() { return (int)curY; }
+}  // namespace plat
+namespace snd { void initSilent(); void advance(int ms); }
+namespace plat { extern int scriptGoto; extern std::string scriptCset; void loadScript(const char*); bool scriptStep(int64_t, bool&, std::string&); bool cursorVisible(); int cursorX(); int cursorY(); }
+
+// ------------------------------------------------------------ button shortcuts
+static struct { int state = 0, timer = 0, dir = 0, taps = 1; float tx = 0, ty = 0; } macro;
+static int panelSel = 0;
+static Obj* findObj(Run* rh, const char* name, bool needVisible);
+static Obj* panelCursorObj = nullptr;
+static int pendTap = 0; static float pendX = 0, pendY = 0;
+static void panelCursorAfterStep(Run* rh) {
+    if (rh->frameIndex != 3) return;
+    static const char* items[5] = {"audio text", "camera text", "ventilation text", "reboot all text", "exit text"};
+    Obj* ex = findObj(rh, "exit text", true);
+    if (!ex) return;
+    // the reboot progress square right of an item: center it on that item's text
+    for (Obj* pb : rh->objects) {
+        if (pb->dead || pb->def->name != "progress bar") continue;
+        for (int k = 0; k < 4; k++) {
+            Obj* t = findObj(rh, items[k], true);
+            if (!t || abs(t->y - pb->y) > 24) continue;
+            int a, b, c, d, e, f, g, h; rh->bbox(t, a, b, c, d); rh->bbox(pb, e, f, g, h);
+            pb->y += (b + d) / 2 - (f + h) / 2;
+            break;
+        }
+    }
+    Obj* it = findObj(rh, items[panelSel], true);
+    Obj* cur = findObj(rh, "cursor", false);
+    if (cur && it) {
+        cur->x = it->x - 55; cur->y = it->y; cur->shown = true; cur->visible = true; panelCursorObj = cur;
+        // center ">>>" vertically on the item's text, just left of it
+        int a, b, c, d, e, f, g, h; rh->bbox(it, a, b, c, d); rh->bbox(cur, e, f, g, h);
+        cur->y += (b + d) / 2 - (f + h) / 2;
+        cur->x += (a - 12) - g;
+    }
+}
+static Obj* findObj(Run* rh, const char* name, bool needVisible) {
+    for (Obj* o : rh->objects) if (!o->dead && o->def->name == name && (!needVisible || (o->visible && o->shown && o->blend < 250))) return o;
+    return nullptr;
+}
+static bool objScreenCenter(Run* rh, Obj* o, float& x, float& y) {
+    int x1, y1, x2, y2; rh->bbox(o, x1, y1, x2, y2);
+    x = (x1 + x2) / 2.f - rh->winX; y = (y1 + y2) / 2.f - rh->winY;
+    return x >= 0 && x < rh->app->w && y >= 0 && y < rh->app->h;
+}
+static bool tapObj(Run* rh, Obj* o) { float x, y; if (!o || !objScreenCenter(rh, o, x, y)) return false; plat::tapAt(-12, x, y); return true; }
+
+// camera button on the map nearest to the current one in direction (dx,dy); -1 if none
+static int nearestCam(Run* rh, const std::vector<Obj*>& cams, int cur, int dx, int dy) {
+    if (!dx && !dy) return -1;
+    float len = sqrtf((float)(dx * dx + dy * dy)), ux = dx / len, uy = dy / len;
+    auto center = [&](Obj* o, float& x, float& y) { int a, b, c, d; rh->bbox(o, a, b, c, d); x = (a + c) / 2.f; y = (b + d) / 2.f; };
+    float cx, cy; center(cams[cur], cx, cy);
+    int best = -1; float bestS = 1e9f;
+    for (int pass = 0; pass < 2 && best < 0; pass++)
+        for (int i = 0; i < (int)cams.size(); i++) {
+            if (i == cur) continue;
+            float x, y; center(cams[i], x, y);
+            float along = (x - cx) * ux + (y - cy) * uy, perp = fabsf((x - cx) * uy - (y - cy) * ux);
+            if (along <= 6) continue;
+            if (pass == 0 && perp > along * 1.2f) continue;     // first look inside a ~50 degree cone
+            float sc = along + perp * 2.5f;
+            if (sc < bestS) { bestS = sc; best = i; }
+        }
+    return best;
+}
+
+// ---- secrets on buttons (good ending without touch). Same combos as the console versions (v1.3), with the
+// Vita's square in the place of the Switch's Y and L / R in the place of ZL / ZR:
+//   office, night 4: hold an arrow (or none = 5) + secret -> keypad 1-9 on the wall (code 395248)
+//   office, night 5: hold R + secret -> Shadow Bonnie plush on the desk
+//   cam 8: secret -> BB poster;  cam 3: hold R + secret -> Marionette poster
+//   night 3: hold L + secret -> the shadow cupcake on the current camera (cams 2, 3, 4, 6)
+//   night 2, cam 7: hold secret + diagonal -> arcade buttons (up-left, down-left, up-right, down-right)
+static int counterOf(Run* rh, const char* name) { Obj* o = findObj(rh, name, false); return o ? o->cval.getInt() : 0; }
+static void objFrameCenter(Run* rh, Obj* o, float& x, float& y) { int a, b, c, d; rh->bbox(o, a, b, c, d); x = (a + c) / 2.f; y = (b + d) / 2.f; }
+// tap an object by its position in the frame; if it is off screen, scroll there first (office only)
+static bool secretTap(Run* rh, Obj* o, int taps) {
+    using namespace plat;
+    if (!o) return false;
+    float fx, fy; objFrameCenter(rh, o, fx, fy);
+    float sx = fx - rh->winX, sy = fy - rh->winY;
+    if (sx >= 8 && sx < rh->app->w - 8) {
+        tapAt(-12, sx, sy);
+        if (taps > 1) { pendTap = 5; pendX = sx; pendY = sy; }
+        return true;
+    }
+    int maxX = rh->fr->w - rh->app->w;
+    macro.state = 1; macro.timer = 0; macro.taps = taps;
+    macro.dir = sx < 0 ? -1 : 1;
+    macro.tx = fx - (macro.dir > 0 ? maxX : 0); macro.ty = sy;
+    return true;
+}
+static Obj* findByName(Run* rh, const std::string& n, bool vis) { return findObj(rh, n.c_str(), vis); }
+
+// ---- FNaF World: Vita buttons press the game's own touch controls
+//   D-pad / left stick = walk (holds the on-screen arrows), square / triangle / circle = attack 1 / 2 / 3,
+//   L = switch party, R = hold RUN, cross = tap the middle of the screen (dialogue, "next")
+bool gWorld = false;
+static void worldControls(Run* rh) {
+    using namespace plat;
+    auto pressed = [&](bool PadState::*b) { return pad_.*b && !(prevPad.*b); };
+    const char* dir = pad_.up ? "button up" : pad_.down ? "button down" : pad_.left ? "button left" : pad_.right ? "button right" : nullptr;
+    const char* hold = dir ? dir : (pad_.r1 ? "RUN" : nullptr);
+    float hx = 0, hy = 0; Obj* ho = hold ? findObj(rh, hold, false) : nullptr;
+    bool on = ho && objScreenCenter(rh, ho, hx, hy);
+    static const char* lastHold = nullptr;
+    if (on && lastHold && hold != lastHold) holdAt(-13, 0, 0, false);   // change of arrow: lift the finger first
+    holdAt(-13, hx, hy, on); lastHold = on ? hold : nullptr;
+    int pick = pressed(&PadState::square) ? 0 : pressed(&PadState::triangle) ? 1 : pressed(&PadState::circle) ? 2 : -1;
+    if (pick >= 0) {
+        std::vector<Obj*> v; for (Obj* o : rh->objects) if (!o->dead && o->def->name == "button" && o->visible && o->shown) v.push_back(o);
+        std::stable_sort(v.begin(), v.end(), [](Obj* a, Obj* b) { return a->y < b->y; });
+        if (pick < (int)v.size()) tapObj(rh, v[pick]);
+    }
+    if (pressed(&PadState::l1)) tapObj(rh, findObj(rh, "switch parties", true));
+    if (pressed(&PadState::cross)) { if (!tapObj(rh, findObj(rh, "next", true))) tapAt(-12, rh->app->w / 2.f, rh->app->h / 2.f); }
+}
+
+static void controlButtons(Run* rh) {
+    using namespace plat;
+    auto pressed = [&](bool PadState::*b) { return pad_.*b && !(prevPad.*b); };
+    auto act = [&](int a) { return actPressed(a); };
+    if (rh->loopCount <= 2) { panelCursorObj = nullptr; pendTap = 0; macro.state = 0; }
+    if (pendTap > 0 && --pendTap == 0) tapAt(-16, pendX, pendY);
+    // ---- minigames: virtual joystick on D-pad / left stick, X/O = fire buttons
+    Obj* dpad = findObj(rh, "vjoy_dpad.Active", false);
+    if (dpad && rh->frameIndex != 3 && rh->frameIndex != 1 && rh->frameIndex != 25 && rh->frameIndex != 26) {
+        int dx = (pad_.right ? 1 : 0) - (pad_.left ? 1 : 0), dy = (pad_.down ? 1 : 0) - (pad_.up ? 1 : 0);
+        float cx, cy; objScreenCenter(rh, dpad, cx, cy);
+        holdAt(-13, cx + dx * 70.f, cy + dy * 70.f, dx || dy);
+        Obj* f1 = findObj(rh, "vjoy_fire1.Active", false); Obj* f2 = findObj(rh, "vjoy_fire2.Active", false);
+        float fx, fy;
+        if (f1 && objScreenCenter(rh, f1, fx, fy)) holdAt(-14, fx, fy, actHeld(A_FIRE1)); else holdAt(-14, 0, 0, false);
+        if (f2 && objScreenCenter(rh, f2, fx, fy)) holdAt(-15, fx, fy, actHeld(A_FIRE2)); else holdAt(-15, 0, 0, false);
+        return;
+    }
+    holdAt(-13, 0, 0, false); holdAt(-14, 0, 0, false); holdAt(-15, 0, 0, false);
+    bool office = rh->frameIndex == 3;
+    if (!office) { holdAt(-11, 0, 0, false); holdAt(-10, 0, 0, false); macro.state = 0; return; }
+    // macro: scroll fully to one side, then tap a spot
+    if (macro.state) holdAt(-11, 0, 0, false);
+    if (macro.state == 1) {
+        bool done = macro.dir > 0 ? rh->winX >= rh->fr->w - rh->app->w : rh->winX <= 0;
+        holdAt(-10, macro.dir > 0 ? 1010.f : 14.f, 384.f, !done);
+        if (done || ++macro.timer > 150) { holdAt(-10, 0, 0, false); macro.state = 2; macro.timer = 0; }
+        return;
+    }
+    if (macro.state == 2) {
+        if (++macro.timer >= 3) {
+            tapAt(-12, macro.tx, macro.ty);
+            if (macro.taps > 1) { pendTap = 5; pendX = macro.tx; pendY = macro.ty; }   // double tap (secret spots)
+            macro.state = 0; macro.taps = 1;
+        }
+        return;
+    }
+    int maxX = rh->fr->w - rh->app->w;
+    // state detection
+    static const char* panelItems[5] = {"audio text", "camera text", "ventilation text", "reboot all text", "exit text"};
+    bool panelOpen = findObj(rh, "exit text", true) != nullptr;
+    std::vector<Obj*> cams;
+    for (Obj* o : rh->objects) if (!o->dead && o->visible && o->shown && o->def->name.size() == 6 && o->def->name.compare(0, 4, "cam ") == 0) cams.push_back(o);
+    bool monitorUp = !cams.empty() && rh->winX >= maxX - 8;
+    static bool panelCur = false;
+    if (!panelOpen && panelCur) { cursorMode = false; panelCur = false; if (panelCursorObj) { panelCursorObj->x = -999; panelCursorObj->y = -999; panelCursorObj = nullptr; } }
+    if (panelOpen) {
+        holdAt(-11, 0, 0, false);
+        cursorMode = false; panelCur = true;
+        if (pressed(&PadState::down)) panelSel = (panelSel + 1) % 5;
+        if (pressed(&PadState::up)) panelSel = (panelSel + 4) % 5;
+        Obj* it = findObj(rh, panelItems[panelSel], true);
+
+        if (act(A_CONFIRM) && it) {
+            if (panelSel == 4) tapAt(-12, 426, 733); else tapObj(rh, it);   // (the game ignores closing during a reboot)
+        }
+        else if (act(A_PCLOSE)) tapAt(-12, 426, 733);
+        return;
+    }
+    if (monitorUp) {
+        holdAt(-11, 0, 0, false);
+        // arrows / left stick move to the nearest camera on the map in that direction
+        std::sort(cams.begin(), cams.end(), [](Obj* a, Obj* b) { return a->def->name < b->def->name; });
+        int cur = 0;
+        for (size_t i = 0; i < cams.size(); i++) if (!cams[i]->values.empty() && cams[i]->values[0].getInt() == 1) cur = (int)i;
+        // secrets (see secretTap above)
+        int sb = bindOf(A_SECRET);
+        bool secHeld = sb >= 0 && physBtn(pad_, sb), secPress = secHeld && !physBtn(prevPad, sb), secUsed = false;
+        if (secHeld) {
+            bool d = (pad_.up || pad_.down) && (pad_.left || pad_.right);
+            bool pd = physBtn(prevPad, sb) && (prevPad.up || prevPad.down) && (prevPad.left || prevPad.right);
+            if (d && !pd) {
+                static const char* ab[4] = {"arcade button", "arcade button 2", "arcade button 3", "arcade button 4"};
+                secUsed = secretTap(rh, findObj(rh, ab[pad_.up ? (pad_.left ? 0 : 1) : (pad_.left ? 2 : 3)], false), 1);
+            }
+        }
+        if (secPress && !(pad_.up || pad_.down || pad_.left || pad_.right)) {
+            int camNum = atoi(cams[cur]->def->name.c_str() + 4);
+            if (pad_.l1) {
+                for (int k = 1; k <= 4 && !secUsed; k++) secUsed = tapObj(rh, findByName(rh, "cupcake " + std::to_string(k), true));
+            }
+            else if (pad_.r1) secUsed = camNum == 3 && secretTap(rh, findObj(rh, "puppet double", false), 2);
+            else if (camNum == 8) secUsed = secretTap(rh, findObj(rh, "bb double", false), 2);
+        }
+        if (!secHeld && (pressed(&PadState::right) || pressed(&PadState::left) || pressed(&PadState::up) || pressed(&PadState::down))) {
+            int dx = (pad_.right ? 1 : 0) - (pad_.left ? 1 : 0), dy = (pad_.down ? 1 : 0) - (pad_.up ? 1 : 0);
+            int nxt = -1;
+            // camera map: fixed routes that follow the corridors (0 = stay); vents use the nearest button
+            static const int route[11][4] = {   // up, down, left, right
+                {0, 0, 0, 0},
+                {6, 0, 0, 2},    // 01
+                {5, 0, 1, 3},    // 02
+                {4, 0, 2, 0},    // 03
+                {10, 3, 5, 0},   // 04
+                {8, 2, 6, 4},    // 05
+                {7, 1, 0, 5},    // 06
+                {0, 6, 0, 8},    // 07
+                {9, 5, 7, 9},    // 08
+                {0, 5, 8, 10},   // 09
+                {0, 4, 9, 0},    // 10
+            };
+            int num = atoi(cams[cur]->def->name.c_str() + 4);
+            if (!optCamMap) {   // Extra Options > Camera Arrows: CYCLE = step through the numbers
+                int n = (int)cams.size(), step = (dx > 0 || dy > 0) ? 1 : -1;
+                bool vent = num >= 11;
+                for (int k = 1; k < n && nxt < 0; k++) {
+                    int i = ((cur + step * k) % n + n) % n;
+                    if ((atoi(cams[i]->def->name.c_str() + 4) >= 11) == vent) nxt = i;
+                }
+            } else if (num >= 1 && num <= 10) {
+                int d = dy < 0 ? 0 : dy > 0 ? 1 : dx < 0 ? 2 : 3;
+                int to = route[num][d];
+                if (to) for (size_t i = 0; i < cams.size(); i++) if (atoi(cams[i]->def->name.c_str() + 4) == to) nxt = (int)i;
+            } else nxt = nearestCam(rh, cams, cur, dx, dy);
+            if (nxt >= 0) tapObj(rh, cams[nxt]);
+        }
+        if (act(A_CAMCLOSE)) tapAt(-12, 950, 230);                               // monitor down
+        if (act(A_MAP)) tapObj(rh, findObj(rh, "toggle button", true));          // cams <-> vents
+        if (act(A_MUTE) && !secUsed) tapAt(-12, 114, 44);                        // mute call
+        bool ventMode = cams[cur]->def->name >= std::string("cam 11");
+        if (act(A_PLAY)) {
+            if (ventMode) { float x, y; if (objScreenCenter(rh, cams[cur], x, y)) { tapAt(-12, x, y); pendTap = 6; pendX = x; pendY = y; } }  // double-tap seals the vent
+            else tapObj(rh, findObj(rh, "play button", true));  // play audio (lure)
+        }
+        return;
+    }
+    // secrets in the office (see secretTap above)
+    {
+        int sb = bindOf(A_SECRET);
+        if (sb >= 0 && physBtn(pad_, sb) && !physBtn(prevPad, sb)) {
+            int night = counterOf(rh, "night number");
+            int dx = (pad_.right ? 1 : 0) - (pad_.left ? 1 : 0), dy = (pad_.down ? 1 : 0) - (pad_.up ? 1 : 0);
+            bool used = false;
+            if (pad_.r1 && night == 5) used = secretTap(rh, findObj(rh, "dark", false), 2);
+            else if (night == 4) {
+                // the plain button is also "mute call": do both (a stray 5 only restarts the code, which begins with 3)
+                if (!dx && !dy && bindOf(A_MUTE) == sb && findObj(rh, "mute", true)) tapAt(-17, 114, 44);
+                used = secretTap(rh, findByName(rh, "key " + std::to_string((dy + 1) * 3 + dx + 2), false), 1);
+            }
+            if (used) return;
+        }
+    }
+    // look left / right
+    bool l = pad_.left || actHeld(A_LOOKL), r = pad_.right || actHeld(A_LOOKR);
+    holdAt(-11, l ? 14.f : 1010.f, 384.f, l != r);
+    if (act(A_CAMS)) {                         // camera monitor
+        if (rh->winX >= maxX - 8) tapAt(-12, 950, 230);
+        else { macro.state = 1; macro.dir = 1; macro.timer = 0; macro.tx = 950; macro.ty = 230; }
+    }
+    else if (act(A_PANEL)) {                   // system restart (maintenance) panel
+        panelSel = 0;
+        if (rh->winX <= 8) tapAt(-12, 426, 733);
+        else { macro.state = 1; macro.dir = -1; macro.timer = 0; macro.tx = 426; macro.ty = 733; }
+    }
+    if (act(A_MUTE)) tapAt(-12, 114, 44);      // mute call
+}
+
+
+// ------------------------------------------------------------ Options > Button Mapping (the port's own menu)
+static struct { bool open = false, waiting = false, waitRelease = false; int sel = 0; } bm;
+static const int BM_ROWS = plat::A_COUNT + 1;   // row 0 = preset
+static const int BM_Y0 = 100, BM_RH = 38;
+static const int OPT_FRAME = 26;
+#define PORT_VERSION (gWorld ? "1.0.0" : "1.0.2")
+static bool optItemHit(float x, float y) { return x >= 544 && x < 944 && y >= 520 && y < 650; }
+static bool anyPadHeld(const plat::PadState& p) {
+    return p.up || p.down || p.left || p.right || p.cross || p.circle || p.square || p.triangle || p.l1 || p.r1 || p.start || p.select;
+}
+// ---- Options > Extra Options: the port's own settings, drawn in the Options screen's style
+static struct { bool open = false; int sel = 0; } ex;
+static const int EX_N = 7, EX_EXIT = 7, EX_COL0 = 4;   // items 0-3 in the left column, 4-6 in the right one
+static const char* const EX_LABEL[EX_N] = {"Button Mapping", "Camera Arrows", "Stick Cursor", "CRT Filter", "Menu Sounds", "Port Credit", "Loading Icon"};
+static std::string exValue(int i) {
+    using namespace plat;
+    switch (i) {
+        case 0: return bindPreset ? "CUSTOM" : "CLASSIC";
+        case 1: return optCamMap ? "MAP" : "CYCLE";
+        case 2: return optStick ? "ON" : "OFF";
+        case 3: return optCRT ? "ON" : "OFF";
+        case 4: return optMenuSnd ? "ON" : "OFF";
+        case 5: return optCredit ? "ON" : "OFF";
+        case 6: return optLoadIcon ? "ON" : "OFF";
+    }
+    return "EXIT";
+}
+// same grid as the game's Options: two columns (centres 280 / 744), label tops 56 + 160*row, value 80 px lower
+static void exPos(int i, int& cx, int& cy) {
+    if (i == EX_EXIT) { cx = 886; cy = 696; return; }
+    bool right = i >= EX_COL0;
+    cx = right ? 744 : 280; cy = 136 + (right ? i - EX_COL0 : i) * 160;
+}
+static void menuBlip();
+static bool exHit(float x, float y, int& i) {
+    for (i = 0; i <= EX_N; i++) {
+        int cx, cy; exPos(i, cx, cy);
+        if (i == EX_EXIT ? (x >= 624 && x < 944 && y >= 664 && y < 728) : (x >= cx - 200 && x < cx + 200 && y >= cy - 80 && y < cy + 32)) return true;
+    }
+    return false;
+}
+static void exActivate(int i) {
+    using namespace plat;
+    menuBlip();
+    switch (i) {
+        case 0: bm.open = true; bm.sel = 0; bm.waiting = false; return;
+        case 1: optCamMap ^= 1; break;
+        case 2: optStick ^= 1; break;
+        case 3: optCRT ^= 1; break;
+        case 4: optMenuSnd ^= 1; break;
+        case 5: optCredit ^= 1; break;
+        case 6: optLoadIcon ^= 1; break;
+        default: ex.open = false; bm.waitRelease = true; break;
+    }
+    saveBindings();
+}
+// returns true while the port's menus own the input (the game then gets none)
+static bool bindMenu(Run* rh) {
+    using namespace plat;
+    if (rh->frameIndex != OPT_FRAME) { bm.open = bm.waiting = bm.waitRelease = ex.open = false; return false; }
+    auto pr = [&](bool PadState::*b) { return pad_.*b && !(prevPad.*b); };
+    auto tapPos = [&](float& x, float& y) {
+        for (int id : newTouches()) for (auto& t : touches()) if (t.id == id) { x = t.x; y = t.y; return true; }
+        return false;
+    };
+    if (bm.waitRelease) {   // don't let the button that closed the menu reach the game
+        if (anyPadHeld(pad_)) return true;
+        bm.waitRelease = false; return false;
+    }
+    float tx, ty; bool tap = tapPos(tx, ty);
+    if (!ex.open) {
+        if (pr(&PadState::triangle) || (tap && optItemHit(tx, ty))) { ex.open = true; ex.sel = 0; menuBlip(); }
+        return ex.open;
+    }
+    if (!bm.open) {   // Extra Options page
+        int old = ex.sel;
+        // two columns: 0-3 left, 4-6 right; EXIT under the right column
+        auto colOf = [](int i) { return i >= EX_COL0 ? 1 : 0; };
+        auto rowOf = [](int i) { return i >= EX_COL0 ? i - EX_COL0 : i; };
+        auto at = [](int col, int row) { int n = col ? EX_N - EX_COL0 : EX_COL0; return (row < 0 || row >= n) ? EX_EXIT : col * EX_COL0 + row; };
+        if (pr(&PadState::up) || pr(&PadState::down)) {
+            int dy = pad_.down ? 1 : -1;
+            if (ex.sel == EX_EXIT) ex.sel = dy < 0 ? EX_N - 1 : EX_COL0;
+            else ex.sel = at(colOf(ex.sel), rowOf(ex.sel) + dy);
+        } else if (pr(&PadState::left) || pr(&PadState::right)) {
+            if (ex.sel == EX_EXIT) { if (pad_.left) ex.sel = EX_COL0 - 1; }
+            else ex.sel = at(1 - colOf(ex.sel), rowOf(ex.sel));
+        }
+        if (ex.sel != old) menuBlip();
+        int hit;
+        if (tap && exHit(tx, ty, hit)) { ex.sel = hit; exActivate(hit); }
+        else if (pr(&PadState::cross)) exActivate(ex.sel);
+        else if (pr(&PadState::circle) || pr(&PadState::start)) exActivate(EX_EXIT);
+        return true;
+    }
+    // Button Mapping editor (opened from Extra Options; back returns there)
+    auto startEdit = [&]() {
+        if (!bindPreset) { memcpy(bindCustom, kClassic, sizeof bindCustom); bindPreset = 1; }
+        bm.waiting = true;
+    };
+    if (bm.waiting) {
+        int got = -2;
+        for (int b = 0; b < 7; b++) if (physBtn(pad_, b) && !physBtn(prevPad, b)) { got = b; break; }
+        if (pr(&PadState::start)) got = -1;
+        if (got != -2) { bindCustom[bm.sel - 1] = got; bm.waiting = false; saveBindings(); }
+        return true;
+    }
+    if (pr(&PadState::down)) bm.sel = (bm.sel + 1) % BM_ROWS;
+    if (pr(&PadState::up)) bm.sel = (bm.sel + BM_ROWS - 1) % BM_ROWS;
+    bool activate = pr(&PadState::cross);
+    if (tap) {
+        int row = (int)((ty - BM_Y0) / BM_RH);
+        if (ty >= 680) { bm.open = false; saveBindings(); return true; }   // footer = back
+        if (ty >= BM_Y0 && row >= 0 && row < BM_ROWS) { if (row == bm.sel) activate = true; bm.sel = row; }
+    }
+    if (bm.sel == 0 && (activate || pr(&PadState::left) || pr(&PadState::right))) { bindPreset ^= 1; saveBindings(); }
+    else if (bm.sel > 0 && activate) startEdit();
+    if (pr(&PadState::triangle)) { memcpy(bindCustom, kClassic, sizeof bindCustom); bindPreset = 0; saveBindings(); }
+    if (pr(&PadState::circle) || pr(&PadState::start)) { bm.open = false; saveBindings(); menuBlip(); }
+    return true;
+}
+// ---- menus (title, extras, options): arrows move the game's selection square, X = press, O = back
+struct MItem { int x1, y1, x2, y2; Obj* zone; std::string btn; bool bindItem; int bx, by; };   // bx,by: where the square goes
+static struct { bool show = false; int sel = 0, frame = -1; std::vector<MItem> items; } mn;
+static bool isMenuFrame(Run* rh) { return rh->frameIndex == 1 || rh->frameIndex == 25 || rh->frameIndex == 26; }
+static void collectMenu(Run* rh, std::vector<MItem>& v) {
+    v.clear();
+    auto layerOn = [&](int l) { return l >= (int)rh->layerVisible.size() || rh->layerVisible[l]; };
+    int topLayer = -1;
+    for (Obj* z : rh->objects) {
+        if (z->dead || z->def->name != "olivier_btnTouchzone.Active" || !layerOn(z->layer)) continue;
+        int a, b, c, d; rh->bbox(z, a, b, c, d);
+        // selectable when a visible button sits under the touch zone
+        for (Obj* o : rh->objects) {
+            if (o->dead || o->type != 2 || o == z || !o->visible || !o->shown || o->blend >= 250 || !layerOn(o->layer)) continue;
+            if (o->def->name.compare(0, 3, "btn") != 0) continue;
+            int e, f, g, h; rh->bbox(o, e, f, g, h);
+            if (g <= a || c <= e || h <= b || d <= f) continue;
+            v.push_back({a, b, c, d, z, o->def->name, false, e - 32, (f + h) / 2 - 8});
+            topLayer = std::max(topLayer, z->layer);
+            break;
+        }
+    }
+    // a dialog on a higher layer takes over (title: New Game yes/no)
+    v.erase(std::remove_if(v.begin(), v.end(), [&](const MItem& m) { return m.zone->layer < topLayer; }), v.end());
+    if (rh->frameIndex == OPT_FRAME) v.push_back({544, 520, 944, 650, nullptr, "", true, 744 - 57 - 38, 616 - 8});   // Extra Options ("OPEN" is 115 px wide)
+    std::sort(v.begin(), v.end(), [](const MItem& p, const MItem& q) { return p.y1 != q.y1 ? p.y1 < q.y1 : p.x1 < q.x1; });
+}
+static void menuBlip() { if (plat::optMenuSnd) snd::play(74, 2, 1, -1); }   // the game's menu blip (channel 3)
+static void menuNav(Run* rh) {
+    using namespace plat;
+    if (!isMenuFrame(rh)) { mn.show = false; mn.frame = -1; return; }
+    if (mn.frame != rh->frameIndex) { mn.frame = rh->frameIndex; mn.show = false; mn.sel = 0; }
+    for (int id : newTouches()) if (id >= 0) mn.show = false;   // a finger on the screen hides the button cursor
+    collectMenu(rh, mn.items);
+    if (mn.items.empty()) return;   // (buttons can blink out for a frame)
+    auto pr = [&](bool PadState::*b) { return pad_.*b && !(prevPad.*b); };
+    if (mn.sel >= (int)mn.items.size()) mn.sel = (int)mn.items.size() - 1;
+    bool dir = pr(&PadState::up) || pr(&PadState::down) || pr(&PadState::left) || pr(&PadState::right);
+    if (dir) {
+        if (!mn.show) { mn.show = true; menuBlip(); return; }
+        int dx = (pad_.right ? 1 : 0) - (pad_.left ? 1 : 0), dy = (pad_.down ? 1 : 0) - (pad_.up ? 1 : 0);
+        auto& it = mn.items;
+        float cx = (it[mn.sel].x1 + it[mn.sel].x2) / 2.f, cy = (it[mn.sel].y1 + it[mn.sel].y2) / 2.f;
+        float len = sqrtf((float)(dx * dx + dy * dy)), ux = dx / len, uy = dy / len;
+        int best = -1; float bestS = 1e9f;
+        for (int pass = 0; pass < 2 && best < 0; pass++)
+            for (int i = 0; i < (int)it.size(); i++) {
+                if (i == mn.sel) continue;
+                float x = (it[i].x1 + it[i].x2) / 2.f, y = (it[i].y1 + it[i].y2) / 2.f;
+                float along = (x - cx) * ux + (y - cy) * uy, perp = fabsf((x - cx) * uy - (y - cy) * ux);
+                if (along <= 6 || (pass == 0 && perp > along * 1.2f)) continue;
+                float sc = along + perp * 2.5f;
+                if (sc < bestS) { bestS = sc; best = i; }
+            }
+        if (best < 0 && dy) best = dy > 0 ? 0 : (int)it.size() - 1;   // wrap around vertically
+        if (best >= 0 && best != mn.sel) { mn.sel = best; menuBlip(); }   // the game's menu blip (channel 3)
+        if (getenv("FNAF_MENULOG")) { LOG("menu sel=%d of %d:", mn.sel, (int)it.size()); for (auto& m : it) LOG(" [%s %d,%d-%d,%d]", m.btn.c_str(), m.x1, m.y1, m.x2, m.y2); LOG("\n"); }
+        return;
+    }
+    auto press = [&](const MItem& m) {
+        menuBlip();
+        if (m.bindItem) { ex.open = true; ex.sel = 0; return; }
+        tapObj(rh, m.zone);
+    };
+    if (pr(&PadState::cross)) {
+        if (!mn.show) { mn.show = true; menuBlip(); return; }
+        press(mn.items[mn.sel]);
+    }
+    if (pr(&PadState::circle)) {   // back: Exit / No
+        for (auto& m : mn.items) if (m.btn == "btnExit.Active" || m.btn == "btnNo.Active" || m.btn == "btnBack.Active") { press(m); break; }
+    }
+}
+static void drawMenuCursor(Run* rh) {
+    if (!mn.show || bm.open || ex.open || !isMenuFrame(rh) || mn.items.empty() || mn.frame != rh->frameIndex) return;
+    const MItem& m = mn.items[std::min(mn.sel, (int)mn.items.size() - 1)];
+    // same white square the game shows next to a touched button (16x16, left of the button)
+    gfx::rect(m.bx, m.by, 16, 16, 0xFFFFFF, 255);
+}
+
+static int uiFont(int size, bool bold) { return -100 - (size * 2 + (bold ? 1 : 0)); }
+// blocky glowing caps like the game's prerendered option values (white core, yellow-green rim, olive glow)
+static const char* pxGlyph(char c) {
+    static const char* const G[26] = {
+        "#####" "#...#" "#####" "#...#" "#...#",  "####." "#...#" "#####" "#...#" "#####",
+        "#####" "#...." "#...." "#...." "#####",  "####." "#...#" "#...#" "#...#" "####.",
+        "#####" "#...." "####." "#...." "#####",  "#####" "#...." "####." "#...." "#....",
+        "#####" "#...." "#.###" "#...#" "#####",  "#...#" "#...#" "#####" "#...#" "#...#",
+        "#####" "..#.." "..#.." "..#.." "#####",  "....#" "....#" "....#" "#...#" "#####",
+        "#...#" "#..#." "###.." "#..#." "#...#",  "#...." "#...." "#...." "#...." "#####",
+        "#...#" "##.##" "#.#.#" "#...#" "#...#",  "#...#" "##..#" "#.#.#" "#..##" "#...#",
+        "#####" "#...#" "#...#" "#...#" "#####",  "#####" "#...#" "#####" "#...." "#....",
+        "#####" "#...#" "#...#" "#..#." "###.#",  "#####" "#...#" "####." "#..#." "#...#",
+        "#####" "#...." "#####" "....#" "#####",  "#####" "..#.." "..#.." "..#.." "..#..",
+        "#...#" "#...#" "#...#" "#...#" "#####",  "#...#" "#...#" "#...#" ".#.#." "..#..",
+        "#...#" "#...#" "#.#.#" "##.##" "#...#",  "#...#" ".#.#." "..#.." ".#.#." "#...#",
+        "#...#" ".#.#." "..#.." "..#.." "..#..",  "#####" "...#." "..#.." ".#..." "#####"};
+    if (c >= 'A' && c <= 'Z') return G[c - 'A'];
+    if (c == '>') return "#...." ".##.." "...##" ".##.." "#....";
+    if (c == '<') return "....#" "..##." "##..." "..##." "....#";
+    return nullptr;
+}
+static const int PX_U = 5;   // cell size (game pixels)
+static int pxWidth(const std::string& t) { return t.empty() ? 0 : (int)t.size() * 6 * PX_U - PX_U; }
+static void pxText(const std::string& t, int cx, int cy) {
+    const int u = PX_U, x0 = cx - pxWidth(t) / 2, y0 = cy - 5 * u / 2;
+    for (int pass = 0; pass < 3; pass++)
+        for (size_t i = 0; i < t.size(); i++) {
+            const char* g = pxGlyph(t[i]); if (!g) continue;
+            for (int k = 0; k < 25; k++) {
+                if (g[k] != '#') continue;
+                int x = x0 + (int)i * 6 * u + (k % 5) * u, y = y0 + (k / 5) * u;
+                if (pass == 0) gfx::rect(x - 5, y - 5, u + 10, u + 10, 0x3D4800, 60);
+                else if (pass == 1) gfx::rect(x - 1, y - 1, u + 2, u + 2, 0xC8DC3C, 255);
+                else gfx::rect(x, y, u, u, 0xFFFFFF, 255);
+            }
+        }
+}
+static const int OPT_X_VAL = 744, OPT_Y_VAL = 616;   // the Options item: right column, last row
+static void drawBindMenu(Run* rh) {
+    using namespace plat;
+    const uint32_t YEL = 0xE4EE78, WHITE = 0xFFFFFF, GREY = 0x9A9A9A;
+    Obj* lbl = findObj(rh, "Controller Size.String", false);
+    int lf = lbl ? lbl->textFont : uiFont(26, false), lfl = lbl ? (lbl->textFlags & 0xF) : (1 | 4);
+    if (!ex.open) {   // the item on the Options screen, under "Forced Subtitles"
+        gfx::text(lf, "Extra Options", 544, 536, 400, 48, WHITE, lfl, 255);
+        pxText("OPEN", OPT_X_VAL, OPT_Y_VAL);
+        return;
+    }
+    if (!bm.open) {   // Extra Options page (the game's own Options items are hidden meanwhile)
+        for (int i = 0; i <= EX_N; i++) {
+            int cx, cy; exPos(i, cx, cy);
+            std::string v = exValue(i);
+            if (i < EX_N) gfx::text(lf, EX_LABEL[i], cx - 200, cy - 80, 400, 48, WHITE, lfl, 255);
+            pxText(v, cx, cy);
+            if (i == ex.sel) gfx::rect(cx - pxWidth(v) / 2 - 38, cy - 8, 16, 16, 0xFFFFFF, 255);
+        }
+        gfx::text(lf, std::string("Ported by Nox   V ") + PORT_VERSION, 80, 676, 520, 40, GREY, 4, 255);
+        return;
+    }
+    gfx::rect(0, 0, 1024, 768, 0x000000, 248);
+    gfx::text(uiFont(44, true), "BUTTON MAPPING", 0, 30, 1024, 60, YEL, 1 | 4, 255);
+    for (int r = 0; r < BM_ROWS; r++) {
+        int y = BM_Y0 + r * BM_RH;
+        bool sel = r == bm.sel;
+        if (sel) gfx::rect(90, y + 2, 844, BM_RH - 4, 0x3C4812, 255);
+        uint32_t c = sel ? YEL : WHITE;
+        std::string name, val;
+        if (r == 0) { name = "Preset"; val = bindPreset ? "< CUSTOM >" : "< CLASSIC >"; }
+        else {
+            name = kActName[r - 1];
+            int b = bindOf(r - 1);
+            val = b < 0 ? "-" : kBtnName[b];
+            if (sel && bm.waiting) val = "press a button (START = none)";
+        }
+        gfx::text(uiFont(26, r == 0), name, 120, y, 560, BM_RH, c, 4, 255);
+        gfx::text(uiFont(r == 0 || (sel && bm.waiting) ? 24 : 30, true), val, 560, y, 360, BM_RH, (r > 0 && !bindPreset) ? (sel ? YEL : GREY) : c, 1 | 4, 255);
+    }
+    gfx::text(uiFont(24, false), "↑↓ select    ✕ change    △ reset to Classic    ○ back", 0, 690, 1024, 50, GREY, 1 | 4, 255);
+}
+
+// ------------------------------------------------------------ drawing
+namespace gfx { void beginCapture(int bg); void panorama(float fB); }
+// ------------------------------------------------------------ pause menu (START during a night or a minigame)
+namespace snd { void pauseDevice(bool p); }
+static struct { bool on = false, waitRelease = false; int sel = 0; } pz;
+extern bool gWorld;
+static bool pausable(Run* rh) { int f = rh->frameIndex; if (gWorld) return f > 2; return f == 3 || f == 16 || (f >= 19 && f <= 24); }
+static void pauseClose() { pz.on = false; pz.waitRelease = true; snd::pauseDevice(false); }
+// returns true while paused: the game neither steps nor gets input
+bool havePcAnims(); void setPcAnims(bool on);
+// items: RESUME, [PC ANIMS ON/OFF (FNaF World with pcanim.map)], QUIT
+static std::vector<std::string> pzItems() {
+    std::vector<std::string> v = {"RESUME"};
+    if (gWorld && havePcAnims()) v.push_back(plat::optPcAnim ? "PC ANIMS  ON" : "PC ANIMS  OFF");
+    v.push_back(gWorld ? "QUIT TO TITLE" : "QUIT TO MENU");
+    return v;
+}
+static int pzY(Run* rh, int k, int n) {   // centre line of item k, in game pixels
+    const float sy = rh->app->h / 768.f;
+    return n <= 2 ? (int)((380 + k * 100) * sy) : (int)((350 + k * 90) * sy);
+}
+static bool pauseMenu(Run* rh) {
+    using namespace plat;
+    auto pr = [&](bool PadState::*b) { return pad_.*b && !(prevPad.*b); };
+    if (pz.waitRelease) { if (anyPadHeld(pad_)) return true; pz.waitRelease = false; return false; }
+    if (!pausable(rh) || bm.open || ex.open) { if (pz.on) pauseClose(); return false; }
+    if (!pz.on) {
+        if (!pr(&PadState::start)) return false;
+        pz.on = true; pz.sel = 0; snd::pauseDevice(true);
+        return true;
+    }
+    const std::vector<std::string> items = pzItems(); const int n = (int)items.size();
+    if (pr(&PadState::up)) pz.sel = (pz.sel + n - 1) % n;
+    if (pr(&PadState::down)) pz.sel = (pz.sel + 1) % n;
+    int pick = -1;
+    const float sy = rh->app->h / 768.f, sx = rh->app->w / 1024.f, half = (n <= 2 ? 40 : 36) * sy;
+    for (int id : newTouches()) for (auto& t : touches()) if (t.id == id)
+        for (int k = 0; k < n; k++) if (t.y >= pzY(rh, k, n) - half && t.y < pzY(rh, k, n) + half && t.x >= 200 * sx && t.x < 824 * sx) { pz.sel = k; pick = k; }
+    if (pr(&PadState::cross)) pick = pz.sel;
+    if (pr(&PadState::circle) || pr(&PadState::start)) pick = 0;
+    if (pick == 0) pauseClose();
+    else if (pick == n - 1) { pauseClose(); rh->nextFrame = gWorld ? 2 : 1; }   // back to the title screen (progress is kept, like quitting the app)
+    else if (pick == 1) {   // PC animations on / off: switch the pictures, restart each object's current animation cleanly
+        optPcAnim ^= 1; setPcAnims(optPcAnim); saveBindings();
+        for (Obj* o : rh->objects) { o->raAnimDirOffset = nullptr; o->raAnimFrame = 0; rh->updateAnim(o, false); }
+    }
+    return true;
+}
+static void drawPause(Run* rh) {
+    if (!pz.on) return;
+    gfx::rect(0, 0, rh->app->w, rh->app->h, 0x000000, 190);
+    int cx = rh->app->w / 2;
+    const float sy = rh->app->h / 768.f;
+    const std::vector<std::string> items = pzItems(); const int n = (int)items.size();
+    pxText("PAUSED", cx, (int)((n <= 2 ? 250 : 220) * sy));
+    for (int k = 0; k < n; k++) {
+        int y = pzY(rh, k, n);
+        pxText(items[k], cx, y);
+        if (k == pz.sel) gfx::rect(cx - pxWidth(items[k]) / 2 - 38, y - 8, 16, 16, 0xFFFFFF, 255);
+    }
+    gfx::text(uiFont(24, false), "✕ select    ○ / START resume", 0, (int)(640 * sy), rh->app->w, 50, 0x9A9A9A, 1 | 4, 255);
+}
+// Extra Options > CRT Filter: soft scanlines over the 8-bit minigames
+static void drawCRT(Run* rh) {
+    int f = rh->frameIndex;
+    if (!plat::optCRT || !(f == 16 || (f >= 19 && f <= 24))) return;
+    for (int y = 0; y < rh->app->h; y += 4) gfx::rect(0, y + 2, rh->app->w, 2, 0x000000, 70);
+    for (int i = 0; i < 6; i++) {   // darker edges
+        int a = 60 - i * 10, w = 6 + i * 6;
+        gfx::rect(0, 0, w, rh->app->h, 0x000000, a / 3); gfx::rect(rh->app->w - w, 0, w, rh->app->h, 0x000000, a / 3);
+    }
+}
+
+void Run::draw() {
+    gfx::begin(fr ? fr->bg : 0);
+    if (!fr) return;
+    if (getenv("FNAF_DRAWDBG")) { static int once = 0; if (once++ == atoi(getenv("FNAF_DRAWDBG")) * (atoi(getenv("FNAF_DRAWDBG")) > 1) + 120 * (atoi(getenv("FNAF_DRAWDBG")) <= 1)) { LOG("draw: bg=%06x layers=%d bkd=%d win=%d,%d\n", fr->bg, (int)fr->layers.size(), (int)backdrops.size(), winX, winY);
+        for (size_t L = 0; L < fr->layers.size(); L++) LOG("  layer %d vis=%d opt=%x coef=%.2f,%.2f\n", (int)L, L < layerVisible.size() ? (int)layerVisible[L] : -1, fr->layers[L].options, fr->layers[L].xCoef, fr->layers[L].yCoef);
+        for (auto& b : backdrops) LOG("  bkd L%d %d,%d img=%d w=%d h=%d color=%06x info=%p\n", b.layer, b.x, b.y, b.img, b.w, b.h, b.color, b.img >= 0 ? (void*)gfx::info(b.img) : nullptr);
+        for (Obj* o : objects) if (!o->dead && o->visible && o->shown) LOG("  obj %s L%d %d,%d img=%d info=%p blend=%d ink=%x\n", o->def->name.c_str(), o->layer, o->x, o->y, o->img, o->img >= 0 ? (void*)gfx::info(o->img) : nullptr, o->blend, o->ink); } }
+    Obj* persp = nullptr;
+    for (Obj* o : objects) if (o->type == 32 && !o->dead && o->visible && o->shown && o->layer < (int)layerVisible.size() && layerVisible[o->layer]) { persp = o; break; }
+    if (persp && !gWorld && !getenv("FNAF_NOPERSP")) gfx::beginCapture(fr->bg); else persp = nullptr;
+    std::vector<Obj*> sorted(objects.begin(), objects.end());
+    std::stable_sort(sorted.begin(), sorted.end(), [](Obj* a, Obj* b) { return a->z < b->z; });
+    // the CRT filter goes under the on-screen joystick's layer (the minigame picture only)
+    int crtLayer = -1;
+    if (plat::optCRT) for (Obj* o : objects) if (!o->dead && o->def->name == "vjoy_dpad.Active") { crtLayer = o->layer; break; }
+    bool crtDone = false;
+    for (size_t L = 0; L < fr->layers.size(); L++) {
+        if ((int)L == crtLayer && !crtDone) { drawCRT(this); crtDone = true; }
+        if (L < layerVisible.size() && !layerVisible[L]) continue;
+        if (const char* hl = getenv("FNAF_HIDELAYER")) if (atoi(hl) == (int)L) continue;
+        LayerDef& ld = fr->layers[L];
+        float ox = (ld.options & 1) ? winX * ld.xCoef : (float)winX;
+        float oy = (ld.options & 2) ? winY * ld.yCoef : (float)winY;
+        for (auto& b : backdrops) {
+            if (b.layer != (int)L) continue;
+            if (b.tile && b.img >= 0) {
+                const ImgInfo* ii = gfx::info(b.img);
+                int bx = b.x - (int)ox, by = b.y - (int)oy;
+                if (ii && ii->w > 0 && ii->h > 0 && bx < app->w && by < app->h && bx + b.w > 0 && by + b.h > 0) {
+                    int x0 = std::max(bx, 0), y0 = std::max(by, 0), x1 = std::min(bx + b.w, app->w), y1 = std::min(by + b.h, app->h);
+                    gfx::clip(x0, y0, x1 - x0, y1 - y0);
+                    for (int ty = by + ((y0 - by) / ii->h) * ii->h; ty < y1; ty += ii->h)
+                        for (int tx = bx + ((x0 - bx) / ii->w) * ii->w; tx < x1; tx += ii->w)
+                            gfx::image(b.img, tx + ii->hx, ty + ii->hy, 1, 1, 0, b.alpha, 0xFFFFFF, b.add);
+                    gfx::noclip();
+                }
+                continue;
+            }
+            if (b.img >= 0) gfx::image(b.img, b.x - ox + (gfx::info(b.img) ? gfx::info(b.img)->hx : 0), b.y - oy + (gfx::info(b.img) ? gfx::info(b.img)->hy : 0), 1, 1, 0, b.alpha, 0xFFFFFF, b.add);
+            else gfx::rect(b.x - (int)ox, b.y - (int)oy, b.w, b.h, b.color, b.alpha);
+        }
+        for (Obj* o : sorted) {
+            if (o->layer != (int)L || o->dead || !o->visible || !o->shown) continue;
+            if (ex.open && frameIndex == OPT_FRAME && L == 3) continue;   // Extra Options replaces the Options items
+            if (o == persp) {
+                float fB = 150.0f / 768.0f;
+                if (o->ext) fB = o->ext->expression(this, 0).getInt() / (float)app->h;
+                gfx::panorama(fB);
+                continue;
+            }
+            int op = 255 - o->blend;
+            if (op <= 0) continue;
+            bool indep = (o->def->oeFlags & 2048) != 0;
+            float x = o->x - (indep ? 0 : ox), y = o->y - (indep ? 0 : oy);
+            bool add = (o->ink & 0xFF) == 9;
+            uint32_t rgb = 0xFFFFFF;
+            if (o->ink & 0x1000) { uint32_t p = (uint32_t)o->inkParam; rgb = ((p & 0xFF) << 16) | (p & 0xFF00) | ((p >> 16) & 0xFF); if ((p & 0xFFFFFF) == 0) rgb = 0xFFFFFF; }   // FNaF World leaves the colour part 0: no tint
+            switch (o->type) {
+                case 2: case 44:
+                    if (o->img >= 0) gfx::image(o->img, x, y, o->scaleX, o->scaleY, o->angle, op, rgb, add);
+                    break;
+                case 3:
+                    gfx::text(o->textFont, o->text, (int)x, (int)y, o->boxW, o->boxH, o->textColor, o->textFlags & 0xF, op);
+                    if (frameIndex == 1 && plat::optCredit && o->def->name == "copyright.String") {   // port credit, top-right of the title screen
+                        gfx::text(o->textFont, "Ported by Nox", 1000 - o->boxW, 16, o->boxW, o->boxH, o->textColor, o->textFlags & 0xF, op);
+                        gfx::text(o->textFont, (std::string("V ") + PORT_VERSION).c_str(), 1000 - o->boxW, 16 + o->boxH * 2 / 3, o->boxW, o->boxH, o->textColor, o->textFlags & 0xF, op);
+                    }
+                    break;
+                case 7: {
+                    OIDef* d = o->def;
+                    std::string s;
+                    if (o->cval.t == Value::DBL) s = fmt_double(o->cval.d); else s = std::to_string(o->cval.getInt());
+                    if (d->dtype == 1 && !d->cframes.empty()) {
+                        int tw = 0, th = 0;
+                        std::vector<int> imgs;
+                        for (char ch : s) {
+                            int idx = -1;
+                            if (ch >= '0' && ch <= '9') idx = ch - '0'; else if (ch == '-') idx = 10; else if (ch == '+') idx = 11; else if (ch == '.') idx = 12; else if (ch == 'e') idx = 13;
+                            if (idx >= 0 && idx < (int)d->cframes.size() && d->cframes[idx] >= 0) { imgs.push_back(d->cframes[idx]); auto* ii = gfx::info(d->cframes[idx]); if (ii) { tw += ii->w; th = std::max(th, ii->h); } }
+                        }
+                        float cx = x - tw;
+                        for (int h : imgs) { auto* ii = gfx::info(h); if (!ii) continue; gfx::image(h, cx + ii->hx, y - th + ii->hy, 1, 1, 0, op, 0xFFFFFF, false); cx += ii->w; }
+                    } else if (d->dtype == 4 && !d->cframes.empty()) {
+                        int n = (int)d->cframes.size();
+                        double v = o->cval.getDouble(), mn = o->cmin, mx = o->cmax;
+                        int idx = mx > mn ? (int)((v - mn) * (n - 1) / (mx - mn) + 0.5) : 0;
+                        idx = std::max(0, std::min(n - 1, idx));
+                        if (d->cframes[idx] >= 0) gfx::image(d->cframes[idx], x, y, 1, 1, 0, op, 0xFFFFFF, false);
+                    } else if (d->dtype == 2 || d->dtype == 3) {
+                        double v = o->cval.getDouble(), mn = o->cmin, mx = o->cmax;
+                        double f = mx > mn ? std::max(0.0, std::min(1.0, (v - mn) / (mx - mn))) : 0;
+                        int w = o->boxW, h = o->boxH;
+                        if (d->dtype == 3) gfx::rect((int)x - w, (int)y - h, (int)(w * f), h, d->cColor1, op);
+                        else { int hh = (int)(h * f); gfx::rect((int)x - w, (int)y - hh, w, hh, d->cColor1, op); }
+                    } else if (d->dtype == 5) {
+                        gfx::text(d->font, s, (int)x - o->boxW, (int)y - o->boxH, o->boxW, o->boxH, d->cColor1, 2, op);
+                    }
+                    break;
+                }
+                default:
+                    if (o->ext && o->ext->draws()) o->ext->draw(this);
+                    break;
+            }
+        }
+    }
+    if (!crtDone) drawCRT(this);
+    if (frameIndex == OPT_FRAME && !gWorld) drawBindMenu(this);
+    drawMenuCursor(this);
+    if (plat::cursorVisible()) {
+        gfx::rect(plat::cursorX() - 6, plat::cursorY() - 1, 13, 3, 0xFFFFFF, 220);
+        gfx::rect(plat::cursorX() - 1, plat::cursorY() - 6, 3, 13, 0xFFFFFF, 220);
+    }
+    if (gWorld && frameIndex == 2 && plat::optCredit) {   // port credit, top-right of the title screen
+        gfx::text(uiFont(16, true), "Ported to PS Vita by Nox", app->w - 310, 6, 300, 22, 0xFFFFFF, 2, 230);
+        gfx::text(uiFont(14, false), (std::string("V ") + PORT_VERSION).c_str(), app->w - 310, 26, 300, 20, 0xDDDDDD, 2, 230);
+    }
+    drawPause(this);
+}
+
+// ------------------------------------------------------------ PC animations (FNaF World, data tool --pc)
+// pcanim.map lists the PC version's animations of a few objects, with their pictures already in images.pak.
+// An animation direction is replaced only if its first picture has the same size and hot spot as the Android one,
+// so the objects stay where the game's events expect them.
+struct PcSwap { AnimDir* dir; AnimDir android, pc; };
+static std::vector<PcSwap> gPcSwap;
+bool havePcAnims() { return !gPcSwap.empty(); }
+void setPcAnims(bool on) { for (auto& w : gPcSwap) *w.dir = on ? w.pc : w.android; }
+static int applyPcAnims(App* app) {
+    std::vector<uint8_t> m = readFile(data_path("pcanim.map"));
+    if (m.size() < 8 || memcmp(m.data(), "FWPM", 4)) return 0;
+    size_t p = 8; int nobj = m[6] | (m[7] << 8), replaced = 0;
+    auto u8 = [&]() { return p < m.size() ? m[p++] : 0; };
+    auto u16 = [&]() { int v = u8(); return v | (u8() << 8); };
+    auto s16 = [&]() { return (int)(int16_t)u16(); };
+    auto u32 = [&]() { uint32_t v = u16(); return v | ((uint32_t)u16() << 16); };
+    std::map<std::string, std::vector<OIDef*>> byName;   // active objects by name, in file order
+    std::vector<OIDef*> all; for (auto& kv : app->ois) all.push_back(kv.second);
+    std::sort(all.begin(), all.end(), [](OIDef* a, OIDef* b) { return a->handle < b->handle; });
+    for (OIDef* d : all) if (d->type == 2) byName[d->name].push_back(d);
+    for (int i = 0; i < nobj && p < m.size(); i++) {
+        int nl = u8(); std::string name((const char*)m.data() + p, std::min((size_t)nl, m.size() - p)); p += nl;
+        int occ = u8(), na = u16();
+        OIDef* d = nullptr; auto it = byName.find(name);
+        if (it != byName.end() && occ < (int)it->second.size()) d = it->second[occ];
+        for (int a = 0; a < na; a++) {
+            int an = u16(), nd = u8();
+            for (int k = 0; k < nd; k++) {
+                int dir = u8(), mn = u8(), mx = u8(), rep = s16(), repf = s16(), nf = u16();
+                std::vector<int> fr(nf); for (int f = 0; f < nf; f++) fr[f] = (int)u32();
+                if (!d || !d->anims || an >= d->anims->nAnim || !d->anims->exists[an] || dir > 31) continue;
+                AnimDir* ad = d->anims->anims[an]->dirs[dir];
+                if (!ad || ad->frames.empty() || fr.empty() || ad->frames[0] < 0) continue;
+                const ImgInfo* x = gfx::info(ad->frames[0]); const ImgInfo* y = gfx::info(fr[0]);
+                if (!x || !y || x->w != y->w || x->h != y->h || x->hx != y->hx || x->hy != y->hy) continue;
+                AnimDir pc = *ad; pc.frames = fr; pc.minSpeed = mn; pc.maxSpeed = mx; pc.repeat = rep; pc.repeatFrame = repf;
+                gPcSwap.push_back({ad, *ad, pc});
+                replaced++;
+            }
+        }
+    }
+    LOG("pcanim.map: %d animation directions from the PC version\n", replaced);
+    return replaced;
+}
+
+// ------------------------------------------------------------ main
+void touchReset();
+
+int main(int argc, char** argv) {
+#ifdef __vita__
+    scePowerSetArmClockFrequency(444);
+    scePowerSetBusClockFrequency(222);
+    scePowerSetGpuClockFrequency(222);
+    scePowerSetGpuXbarClockFrequency(166);
+    sceIoMkdir("ux0:data/fnafworld", 0777);
+    sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
+    {   // game data: ux0:data/fnafworld/game/ (copied by the user), else inside the VPK
+        FILE* t = fopen("ux0:data/fnafworld/game/game.ccn", "rb");
+        if (t) { fclose(t); DATA_DIR_S = "ux0:data/fnafworld/game/"; }
+    }
+#else
+    if (getenv("FNAF_DATA")) DATA_DIR_S = getenv("FNAF_DATA");
+    if (getenv("FNAF_SAVE")) SAVE_DIR_S = getenv("FNAF_SAVE");
+    if (getenv("FNAF_FONTS")) FONT_DIR_S = getenv("FNAF_FONTS");
+#endif
+    if (getenv("FNAF_HEADLESS")) { SDL_setenv("SDL_VIDEODRIVER", "dummy", 1); SDL_setenv("SDL_AUDIODRIVER", "dummy", 1); }
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) < 0) { LOG("SDL init: %s\n", SDL_GetError()); return 1; }
+    for (int i = 0; i < SDL_NumJoysticks(); i++) if (SDL_IsGameController(i)) { plat::pad = SDL_GameControllerOpen(i); break; }
+    App* app = new App();
+    if (!app->load(data_path("game.ccn"))) {
+        LOG("load failed\n");
+        gfx::init(1024, 768, 960, 544);
+        for (int i = 0; i < 60 * 60 && !plat::quitRequested(); i++) {
+            plat::pollInput();
+            if (plat::pad_.start) break;
+            gfx::begin(0);
+            gfx::rect(0, 0, 1024, 768, 0, 255);
+            namespace G = gfx;
+            G::text(-1, "Game data not found.", 0, 300, 1024, 60, 0xFFFFFF, 1, 255);
+            G::text(-1, "Copy the game folder to ux0:data/fnafworld/game/", 0, 370, 1024, 60, 0xCCCCCC, 1, 255);
+            G::text(-1, "(see README). Press START to exit.", 0, 420, 1024, 60, 0x999999, 1, 255);
+            G::end();
+        }
+        SDL_Quit();
+#ifdef __vita__
+        sceKernelExitProcess(0);
+#endif
+        return 1;
+    }
+    gApp = app;
+    gWorld = app->name.find("World") != std::string::npos;
+    plat::loadBindings();
+    if (!gfx::init(app->w, app->h, 960, 544)) return 1;
+    plat::AW = app->w; plat::AH = app->h;
+    gfx::setFonts(&app->fonts);
+    if (gWorld) { applyPcAnims(app); setPcAnims(plat::optPcAnim); }
+    bool headless = getenv("FNAF_HEADLESS") != nullptr;
+    if (!headless || getenv("FNAF_AUDIO")) snd::init(); else snd::initSilent();
+    const char* scr = getenv("FNAF_SCRIPT");
+    if (scr) plat::loadScript(scr);
+    int startFrame = getenv("FNAF_FRAME") ? atoi(getenv("FNAF_FRAME")) : 0;
+    Run* rh = new Run();
+    rh->init(app);
+    rh->startFrame(startFrame);
+    uint64_t last = SDL_GetTicks64();
+    int64_t simTime = 0;
+    int frameMs = 1000 / std::max(1, app->frameRate);
+    int maxMs = getenv("FNAF_RUNMS") ? atoi(getenv("FNAF_RUNMS")) : -1;
+    while (!rh->quit) {
+        plat::pollInput();
+        if (plat::quitRequested()) break;
+        int64_t dt;
+        if (headless) dt = frameMs;
+        else { uint64_t now = SDL_GetTicks64(); dt = (int64_t)(now - last); last = now; if (dt > 100) dt = 100; if (dt < 1) dt = 1; }
+        simTime += dt;
+        bool shot = false; std::string shotName;
+        if (scr) { plat::prevPad = plat::pad_; plat::scriptStep(simTime, shot, shotName); if (plat::scriptGoto >= 0) { rh->nextFrame = plat::scriptGoto; plat::scriptGoto = -1; }
+            if (!plat::scriptCset.empty()) { rh->setCounters(plat::scriptCset); plat::scriptCset.clear(); } }
+        if (pauseMenu(rh)) {   // paused: draw the frozen game and the menu, nothing steps
+            plat::blockInput();
+            if (rh->nextFrame < 0) {
+                gfx::pump(12u << 20); rh->draw(); gfx::end();
+                if (shot && shotName != "DUMP") gfx::screenshot(shotName.c_str());
+                if (maxMs >= 0 && simTime >= maxMs) break;
+                continue;
+            }
+        }
+        plat::cursorAllowed = !gWorld && rh->frameIndex != 3 && plat::optStick;
+        if (gWorld) worldControls(rh);
+        else if (bindMenu(rh)) plat::blockInput(); else { menuNav(rh); controlButtons(rh); }
+        rh->timerDelta = dt; rh->timer += dt;
+        if (headless && !getenv("FNAF_AUDIO")) snd::advance((int)dt);
+        rh->step();
+        if (!gWorld) panelCursorAfterStep(rh);
+        if (rh->nextFrame >= 0 && !rh->quit) {
+            int nf = rh->nextFrame;
+            rh->endFrame();
+            touchReset();
+            if (!(app->gaNewFlags & 1)) snd::stopAll();   // FNaF 3 sets "play samples over frames": menu music keeps going
+            if (nf >= (int)app->frameOffsets.size()) break;
+            LOG("-> frame %d\n", nf);
+            rh->startFrame(nf);
+        }
+        gfx::pump(12u << 20);
+        rh->draw();
+        if (shot && shotName == "DUMP") {
+            for (Obj* o : rh->objects) { int a, b, c, d; rh->bbox(o, a, b, c, d); LOG("obj%s %s oi=%d t=%d pos=%d,%d box=%d,%d-%d,%d L%d vis=%d shown=%d img=%d anim=%d fr=%d blend=%d z=%d v0=%g v1=%g c=%g fl=%x\n", (o->mv && o->mv->type == 5) ? "[path]" : "", o->def->name.c_str(), o->oi, o->type, o->x, o->y, a, b, c, d, o->layer, o->visible, o->shown, o->img, o->raAnimOn, o->raAnimFrame, o->blend, o->z, o->values.size() > 0 ? o->values[0].getDouble() : 0.0, o->values.size() > 1 ? o->values[1].getDouble() : 0.0, o->cval.getDouble(), o->flags); }
+            for (size_t i = 0; i < rh->gvals.size(); i++) if (rh->gvals[i].getDouble() != 0) LOG("g%d=%g ", (int)i, rh->gvals[i].getDouble());
+            for (auto& kv : rh->grp) LOG("grp%d=%d ", kv.first, kv.second.active);
+            LOG("\n");
+            for (Obj* o : rh->objects) if (o->type == 7 && o->def->name == "play counter") LOG("pc dtype=%d n=%d min=%d max=%d box=%d,%d\n", o->def->dtype, (int)o->def->cframes.size(), o->cmin, o->cmax, o->boxW, o->boxH);
+        }
+        gfx::end();
+        if (shot && shotName != "DUMP") gfx::screenshot(shotName.c_str());   // after end(): the frame may have been drawn off-screen
+        if (maxMs >= 0 && simTime >= maxMs) break;
+    }
+    snd::shutdown();
+    gfx::shutdown();
+    SDL_Quit();
+#ifdef __vita__
+    sceKernelExitProcess(0);
+#endif
+    return 0;
+}
