@@ -56,6 +56,7 @@ static std::vector<uint8_t> readFile(const std::string& p) {
 }
 
 // ------------------------------------------------------------ graphics
+extern bool gWorld;
 namespace gfx {
 static SDL_Window* win = nullptr;
 static SDL_Renderer* ren = nullptr;
@@ -68,6 +69,7 @@ struct Tex { SDL_Texture* t = nullptr; size_t bytes = 0; std::list<int>::iterato
 static std::unordered_map<int, Tex> texs;
 static std::list<int> lru;
 static size_t texBytes = 0;
+int texMade = 0;
 #ifdef __vita__
 static size_t TEX_BUDGET = 190u << 20;
 #else
@@ -197,7 +199,7 @@ static SDL_Texture* makeTex(int h, std::vector<uint8_t>& b) {
     SDL_SetTextureBlendMode(t, ii->tf == 3 ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND);
     Tex tx; tx.t = t; tx.bytes = (size_t)stride * ii->th * bpp;
     lru.push_front(h); tx.it = lru.begin();
-    texs[h] = tx; texBytes += tx.bytes;
+    texs[h] = tx; texBytes += tx.bytes; texMade++;
     evict();
     return t;
 }
@@ -250,11 +252,29 @@ static void loadingTick() {
     SDL_RenderSetScale(ren, 1, 1); SDL_RenderSetViewport(ren, nullptr);
     SDL_SetRenderDrawColor(ren, 0, 0, 0, 255); SDL_RenderClear(ren);
     applyView();
-    if (!icon.empty() && plat::optLoadIcon) {
+    if (::gWorld && plat::optLoadIcon) {   // FNaF World: a small spinner in the bottom-right corner while pictures load
+        int cx = AW - 40, cy = AH - 40, step = (int)(now / 90) % 8;
+        for (int k = 0; k < 8; k++) {
+            double a = k * M_PI / 4; int x = cx + (int)lround(cos(a) * 16), y = cy + (int)lround(sin(a) * 16);
+            rect(x - 3, y - 3, 6, 6, 0xFFFFFF, ((k - step + 8) % 8) * 30 + 30);
+        }
+    } else if (!icon.empty() && plat::optLoadIcon) {
         int h = icon[(now / 150) % icon.size()];
         if (texs.count(h) || info(h)) image(h, 972, 739, 1, 1, 0, 255, 0xFFFFFF, false);
     }
     SDL_RenderPresent(ren);
+}
+static size_t preloadCap = (size_t)-1;
+// FNaF World on the Vita: keep all textures inside the CDRAM pool. Past it, SDL gives every texture its own
+// memory block, and FNaF World has thousands of small pictures: the system runs out and the GPU hangs.
+void worldMemory() {
+#ifdef __vita__
+    TEX_BUDGET = 72u << 20;
+    preloadCap = 40u << 20;
+#else
+    preloadCap = 40u << 20;
+    if (getenv("FNAF_VITAMEM")) TEX_BUDGET = 72u << 20;   // test the Vita budget on PC
+#endif
 }
 void preload(const std::vector<int>& imgs) {
     loadT0 = SDL_GetTicks64(); loadLast = 0;
@@ -267,7 +287,7 @@ void preload(const std::vector<int>& imgs) {
     for (int h : imgs) {
         const ImgInfo* ii = info(h); if (!ii) continue;
         if (texs.count(h)) continue;
-        if (texBytes + ii->sz > TEX_BUDGET) break;
+        if (texBytes + ii->sz > TEX_BUDGET || loaded + ii->sz > preloadCap) break;
         tex(h); loaded += ii->sz;
         loadingTick();
     }
@@ -1534,6 +1554,7 @@ static void drawCRT(Run* rh) {
 }
 
 void Run::draw() {
+    if (getenv("FNAF_TEXSTAT")) { static int lastT = 0, lastM = 0; int t = (int)SDL_GetTicks(); if (t - lastT >= 1000) { LOG("texstat f%d uploads/s %d\n", frameIndex, gfx::texMade - lastM); lastT = t; lastM = gfx::texMade; } }
     gfx::begin(fr ? fr->bg : 0);
     if (!fr) return;
     if (getenv("FNAF_DRAWDBG")) { static int once = 0; if (once++ == atoi(getenv("FNAF_DRAWDBG")) * (atoi(getenv("FNAF_DRAWDBG")) > 1) + 120 * (atoi(getenv("FNAF_DRAWDBG")) <= 1)) { LOG("draw: bg=%06x layers=%d bkd=%d win=%d,%d\n", fr->bg, (int)fr->layers.size(), (int)backdrops.size(), winX, winY);
@@ -1743,6 +1764,7 @@ int main(int argc, char** argv) {
     }
     gApp = app;
     gWorld = app->name.find("World") != std::string::npos;
+    if (gWorld) gfx::worldMemory();
     plat::loadBindings();
     if (!gfx::init(app->w, app->h, 960, 544)) return 1;
     plat::AW = app->w; plat::AH = app->h;

@@ -1,5 +1,7 @@
 // FNaF3 Vita port - runtime core: frames, objects, selection, expressions, animation
 #include "run.hpp"
+#include <set>
+extern bool gWorld;
 #include <cstdarg>
 
 Run* gRun = nullptr;
@@ -354,6 +356,13 @@ void Run::startFrame(int index) {
     }
     {
         std::vector<int> imgs; collectFrameImages(imgs);
+        if (gWorld) {   // FNaF World frames list far more pictures than fit in video memory: load what is on screen first
+            std::vector<int> first; std::set<int> seen;
+            for (auto& b : backdrops) if (b.img >= 0 && seen.insert(b.img).second) first.push_back(b.img);
+            for (Obj* o : objects) if (o->img >= 0 && seen.insert(o->img).second) first.push_back(o->img);
+            for (int h : imgs) if (seen.insert(h).second) first.push_back(h);
+            imgs.swap(first);
+        }
         gfx::preload(imgs);
         // night intro screens: stream the office textures in the background
         if ((index == 2 || index == 7) && (int)app->frameOffsets.size() > 3) {

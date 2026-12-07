@@ -7,6 +7,7 @@ struct ImgInfo { uint32_t off = 0, sz = 0; int tf = 0, tw = 0, th = 0, w = 0, h 
 namespace gfx {
 bool init(int appW, int appH, int screenW, int screenH);
 void shutdown();
+void worldMemory();
 const ImgInfo* info(int handle);
 void begin(int bgColor);
 void end();
