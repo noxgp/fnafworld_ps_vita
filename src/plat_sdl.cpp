@@ -1645,7 +1645,10 @@ void Run::draw() {
                             if (idx >= 0 && idx < (int)d->cframes.size() && d->cframes[idx] >= 0) { imgs.push_back(d->cframes[idx]); auto* ii = gfx::info(d->cframes[idx]); if (ii) { tw += ii->w; th = std::max(th, ii->h); } }
                         }
                         float cx = x - tw;
-                        for (int h : imgs) { auto* ii = gfx::info(h); if (!ii) continue; if (gWorld) gfx::image(h, cx, y - th, 1, 1, 0, op, 0xFFFFFF, false); /* runtime pastes each digit by its hot spot */ else gfx::image(h, cx + ii->hx, y - th + ii->hy, 1, 1, 0, op, 0xFFFFFF, false); cx += ii->w; }
+                        // FNaF World's victory box puts its numbers flush against the box border on this screen size;
+                        // pull them in a little so they sit inside the box
+                        if (gWorld && (d->name == "exp earned" || d->name == "tokens")) cx -= 16;
+                        for (int h : imgs) { auto* ii = gfx::info(h); if (!ii) continue; if (gWorld) gfx::image(h, cx + ii->hx, y - th + ii->hy, 1, 1, 0, op, 0xFFFFFF, false); /* top-left at the rectangle, like the runtime */ else gfx::image(h, cx + ii->hx, y - th + ii->hy, 1, 1, 0, op, 0xFFFFFF, false); cx += ii->w; }
                     } else if (d->dtype == 4 && !d->cframes.empty()) {
                         int n = (int)d->cframes.size();
                         double v = o->cval.getDouble(), mn = o->cmin, mx = o->cmax;

@@ -504,7 +504,13 @@ void Run::selectAllOf(short oi) {
 }
 int Run::selCount(short oi) {
     std::vector<OIL*> ls; collectOils(oi, ls);
-    int n = 0; for (OIL* l : ls) n += (int)selected(l).size();
+    int n = 0;
+    for (OIL* l : ls) {
+        // Fusion: an object destroyed in this loop still counts until the loop ends (it is removed at the end),
+        // unless an earlier condition of this event has narrowed the selection. FNaF World relies on it.
+        if (gWorld && l->selStamp != evtCount) n += (int)l->objs.size();
+        else n += (int)selected(l).size();
+    }
     return n;
 }
 Obj* Run::firstSelected(short oi) {
@@ -672,7 +678,7 @@ Value Run::evalToken() {
                 case 1: return Value(o ? o->y : 0);
                 case 2: return Value(o ? o->raAnimFrame : 0);
                 case 3: return Value(o ? o->rcSpeed : 0);
-                case 15: { std::vector<OIL*> ls; collectOils(t.oi, ls); int n = 0; for (OIL* l : ls) for (Obj* q : l->objs) if (!q->dead) n++; return Value(n); }
+                case 15: { std::vector<OIL*> ls; collectOils(t.oi, ls); int n = 0; for (OIL* l : ls) for (Obj* q : l->objs) if (gWorld || !q->dead) n++; return Value(n); }
                 case 6: return Value(o ? o->rcDir : 0);
                 case 7: { if (!o) return Value(0); int a, b, c, d; bbox(o, a, b, c, d); return Value(a); }
                 case 8: { if (!o) return Value(0); int a, b, c, d; bbox(o, a, b, c, d); return Value(c); }
