@@ -378,8 +378,7 @@ void Run::startFrame(int index) {
             std::vector<int> first; std::set<int> seen;
             for (auto& b : backdrops) if (b.img >= 0 && seen.insert(b.img).second) first.push_back(b.img);
             for (Obj* o : objects) if (o->img >= 0 && seen.insert(o->img).second) first.push_back(o->img);
-            for (int h : imgs) if (seen.insert(h).second) first.push_back(h);
-            imgs.swap(first);
+            imgs.swap(first);   // only what is on screen now: the rest loads as it appears (shorter black screens)
         }
         gfx::preload(imgs);
         // night intro screens: stream the office textures in the background

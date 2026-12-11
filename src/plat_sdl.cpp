@@ -1,3 +1,4 @@
+#include <sstream>
 #include <set>
 // FNaF3 Vita port - SDL2 platform: rendering, audio, input, main loop
 #include "run.hpp"
@@ -287,7 +288,7 @@ static size_t preloadCap = (size_t)-1;
 void worldMemory() {
 #ifdef __vita__
     TEX_BUDGET = 72u << 20;
-    preloadCap = 40u << 20;
+    preloadCap = 32u << 20;
 #else
     preloadCap = 40u << 20;
     if (ENVC("FNAF_VITAMEM")) TEX_BUDGET = 72u << 20;   // test the Vita budget on PC
@@ -758,7 +759,7 @@ int bindPreset = 0;               // 0 classic, 1 custom
 int bindCustom[A_COUNT];
 // Extra Options (things the Android release doesn't have): camera arrows follow the map (1) or cycle (0),
 // right-stick cursor, menu blips, title-screen credit, loading icon
-int optCamMap = 1, optStick = 1, optMenuSnd = 1, optCredit = 1, optLoadIcon = 1, optCRT = 0, optPcAnim = 1, optAuto = 0, optSkip = 1;
+int optCamMap = 1, optStick = 1, optMenuSnd = 1, optCredit = 1, optLoadIcon = 1, optCRT = 0, optPcAnim = 1, optAuto = 0, optSkip = 1, optFast = 0;
 static bool physBtn(const PadState& p, int b) {
     switch (b) { case 0: return p.cross; case 1: return p.circle; case 2: return p.square; case 3: return p.triangle;
                  case 4: return p.l1; case 5: return p.r1; case 6: return p.select; default: return false; }
@@ -772,20 +773,21 @@ void loadBindings() {
     FILE* f = fopen(bindFile().c_str(), "r"); if (!f) return;
     int p = 0; if (fscanf(f, "preset %d", &p) == 1) bindPreset = p ? 1 : 0;
     for (int i = 0; i < A_COUNT; i++) { int b; if (fscanf(f, " %d", &b) != 1) break; bindCustom[i] = (b >= -1 && b < 7) ? b : kClassic[i]; }
-    int e[9];
-    int n = fscanf(f, " extra %d %d %d %d %d %d %d %d %d", &e[0], &e[1], &e[2], &e[3], &e[4], &e[5], &e[6], &e[7], &e[8]);
+    int e[10];
+    int n = fscanf(f, " extra %d %d %d %d %d %d %d %d %d %d", &e[0], &e[1], &e[2], &e[3], &e[4], &e[5], &e[6], &e[7], &e[8], &e[9]);
     if (n >= 5) { optCamMap = !!e[0]; optStick = !!e[1]; optMenuSnd = !!e[2]; optCredit = !!e[3]; optLoadIcon = !!e[4]; }
     if (n >= 6) optCRT = !!e[5];
     if (n >= 7) optPcAnim = !!e[6];
     if (n >= 8) optAuto = !!e[7];
     if (n >= 9) optSkip = !!e[8];
+    if (n >= 10) optFast = !!e[9];
     fclose(f);
 }
 void saveBindings() {
     FILE* f = fopen(bindFile().c_str(), "w"); if (!f) return;
     fprintf(f, "preset %d\n", bindPreset);
     for (int i = 0; i < A_COUNT; i++) fprintf(f, "%d ", bindCustom[i]);
-    fprintf(f, "\nextra %d %d %d %d %d %d %d %d %d\n", optCamMap, optStick, optMenuSnd, optCredit, optLoadIcon, optCRT, optPcAnim, optAuto, optSkip); fclose(f);
+    fprintf(f, "\nextra %d %d %d %d %d %d %d %d %d %d\n", optCamMap, optStick, optMenuSnd, optCredit, optLoadIcon, optCRT, optPcAnim, optAuto, optSkip, optFast); fclose(f);
 }
 static int AW = 1024, AH = 768;
 const std::vector<Touch>& touches() { return tch; }
@@ -1041,10 +1043,10 @@ static Obj* findByName(Run* rh, const std::string& n, bool vis) { return findObj
 //   D-pad / left stick = walk (holds the on-screen arrows), square / triangle / circle = attack 1 / 2 / 3,
 //   L = switch party, R = hold RUN, cross = tap the middle of the screen (dialogue, "next")
 bool gWorld = false;
-static void autoBattle(Run* rh); static void almanacTrack(Run* rh);
+static void autoBattle(Run* rh); static void statsTrack(Run* rh);
 static void worldControls(Run* rh) {
     using namespace plat;
-    almanacTrack(rh);
+    statsTrack(rh);
     if (optAuto) autoBattle(rh);
     auto pressed = [&](bool PadState::*b) { return pad_.*b && !(prevPad.*b); };
     const char* dir = pad_.up ? "button up" : pad_.down ? "button down" : pad_.left ? "button left" : pad_.right ? "button right" : nullptr;
@@ -1531,6 +1533,8 @@ static int pzY(Run* rh, int k, int n) {   // centre line of item k, in game pixe
 static struct VitaUI {
     bool open = false, fromPause = false, almanac = false, waitRelease = false;
     int sel = 0, page = 0, cat = 0;
+    int screen = 0;    // 0 list, 1 almanac, 2 statistics, 3 trophies, 4 almanac detail
+    int cur = 0, lbtn = -1, lbtnSel = -1;
     int btn = -1, btnSel = -1, card = -1, cardSel = -1;   // port-made pictures
 } vo;
 struct AlmEntry { std::string name; int img = -1; };
@@ -1584,6 +1588,7 @@ static void vitaImages() {
     if (vo.btn >= 0) return;
     vo.btn = makeButtonImage(VB_W, VB_H, false); vo.btnSel = makeButtonImage(VB_W, VB_H, true);
     vo.card = makeCardImage(CARD_W, CARD_H, false); vo.cardSel = makeCardImage(CARD_W, CARD_H, true);
+    vo.lbtn = makeButtonImage(VB_W, 38, false); vo.lbtnSel = makeButtonImage(VB_W, 38, true);
 }
 
 // Almanac contents come from the game's own battle events: "enemy type == N" / "boss == N" set the enemy's
@@ -1651,15 +1656,128 @@ static void autoBattle(Run* rh) {
     tapObj(rh, v[rand() % v.size()]);
 }
 
-static std::vector<std::pair<std::string, int*>> voItems() {
-    return {{"PC ANIMATIONS", &plat::optPcAnim}, {"AUTO BATTLE", &plat::optAuto}, {"FRAME SKIP", &plat::optSkip},
-            {"LOADING ICON", &plat::optLoadIcon}, {"PORT CREDIT", &plat::optCredit}, {"ALMANAC", nullptr}, {"BACK", nullptr}};
+// ------------------------------------------------------------ FNaF World: statistics, trophies, almanac details
+// Saved next to the game's own save as vitadata.txt (port-only data: the game never reads it).
+struct EnemyRec { int seen = 0, beaten = 0; std::vector<int> areas; };
+static std::map<std::string, EnemyRec> recs;
+static std::map<std::string, long long> stats;   // battles, wins, fled, tokens, seconds
+static std::set<std::string> trophiesGot;
+bool gInBattle = false;
+static std::string toastText; static uint64_t toastUntil = 0;
+
+struct Trophy { const char* id; const char* title; const char* desc; };
+static const Trophy TROPHIES[] = {
+    {"win1", "FIRST VICTORY", "Win a battle"},
+    {"win50", "VETERAN", "Win 50 battles"},
+    {"win250", "UNSTOPPABLE", "Win 250 battles"},
+    {"see10", "COLLECTOR", "Meet 10 different enemies"},
+    {"seeall", "BESTIARY", "Meet every enemy"},
+    {"boss1", "BOSS SLAYER", "Beat a boss"},
+    {"bossall", "BOSS HUNTER", "Beat every boss"},
+    {"chal5", "NEW CHALLENGERS", "Meet 5 challengers"},
+    {"tok1k", "POCKET MONEY", "Earn 1,000 Faz Tokens"},
+    {"tok10k", "TYCOON", "Earn 10,000 Faz Tokens"},
+    {"flee10", "ESCAPE ARTIST", "Run from 10 battles"},
+    {"hours5", "DEDICATED", "Play for 5 hours"},
+};
+static const int NTROPHY = sizeof(TROPHIES) / sizeof(TROPHIES[0]);
+
+static void vitaDataSave() {
+    FILE* f = fopen(save_path("vitadata.txt").c_str(), "wb"); if (!f) return;
+    for (auto& kv : stats) fprintf(f, "stat %s %lld\n", kv.first.c_str(), kv.second);
+    for (auto& t : trophiesGot) fprintf(f, "trophy %s\n", t.c_str());
+    for (auto& kv : recs) {
+        fprintf(f, "enemy %d %d", kv.second.seen, kv.second.beaten);
+        for (int a : kv.second.areas) fprintf(f, " %d", a);
+        fprintf(f, " |%s\n", kv.first.c_str());
+    }
+    fclose(f);
 }
-static int voY(Run* rh, int k) { return 92 + k * 54; }   // centre of item k (800x480 game pixels)
+static void vitaDataLoad() {
+    static bool done = false; if (done) return; done = true;
+    if (FILE* f = fopen(save_path("vitadata.txt").c_str(), "rb")) {
+        char line[512];
+        while (fgets(line, sizeof line, f)) {
+            std::string t(line); while (!t.empty() && (t.back() == '\n' || t.back() == '\r')) t.pop_back();
+            char k[64]; long long v;
+            if (sscanf(t.c_str(), "stat %63s %lld", k, &v) == 2) stats[k] = v;
+            else if (sscanf(t.c_str(), "trophy %63s", k) == 1) trophiesGot.insert(k);
+            else if (t.rfind("enemy ", 0) == 0) {
+                size_t bar = t.find('|'); if (bar == std::string::npos) continue;
+                EnemyRec r; std::istringstream is(t.substr(6, bar - 6)); is >> r.seen >> r.beaten; int a; while (is >> a) r.areas.push_back(a);
+                recs[t.substr(bar + 1)] = r;
+            }
+        }
+        fclose(f);
+    }
+    for (auto& n : almSeen) if (!recs.count(n)) recs[n].seen = 1;   // older almanac.txt
+}
+static void trophyCheck() {
+    auto has = [&](const std::string& n) { auto it = recs.find(n); return it != recs.end() && it->second.seen > 0; };
+    auto beat = [&](const std::string& n) { auto it = recs.find(n); return it != recs.end() && it->second.beaten > 0; };
+    int seenE = 0, allE = (int)almCats[0].size(); for (auto& e : almCats[0]) seenE += has(e.name);
+    int beatB = 0, allB = (int)almCats[1].size(); for (auto& e : almCats[1]) beatB += beat(e.name);
+    int seenC = 0; for (auto& e : almCats[2]) seenC += has(e.name);
+    long long w = stats["wins"], tk = stats["tokens"];
+    bool cond[NTROPHY] = {w >= 1, w >= 50, w >= 250, seenE >= 10, allE > 0 && seenE >= allE, beatB >= 1, allB > 0 && beatB >= allB,
+                          seenC >= 5, tk >= 1000, tk >= 10000, stats["fled"] >= 10, stats["seconds"] >= 5 * 3600};
+    for (int i = 0; i < NTROPHY; i++) if (cond[i] && trophiesGot.insert(TROPHIES[i].id).second) {
+        toastText = std::string("TROPHY: ") + TROPHIES[i].title; toastUntil = SDL_GetTicks64() + 3500;
+        vitaDataSave();
+    }
+}
+static int counterVal(Run* rh, const char* name) {
+    for (Obj* o : rh->objects) if (!o->dead && o->type == 7 && o->def->name == name) return o->cval.getInt();
+    return 0;
+}
+// called every logic step in FNaF World
+static void statsTrack(Run* rh) {
+    vitaDataLoad();
+    static int lastArea = -1; static bool wasBattle = false, won = false; static int tokMax = 0;
+    static std::set<std::string> foes; static uint64_t lastSec = SDL_GetTicks64(); static int saveTick = 0;
+    uint64_t now = SDL_GetTicks64();
+    if (rh->frameIndex > 2 && now - lastSec >= 1000) { stats["seconds"] += (now - lastSec) / 1000; lastSec += (now - lastSec) / 1000 * 1000; }
+    else if (rh->frameIndex <= 2) lastSec = now;
+    bool battle = counterVal(rh, "battle") > 0;
+    if (!battle) { Obj* a = findObj(rh, "Area name", false); if (a && a->img >= 0) lastArea = a->img; }
+    if (battle && !wasBattle) { stats["battles"]++; won = false; tokMax = 0; foes.clear(); }
+    if (battle) {
+        for (Obj* o : rh->objects) if (!o->dead && o->type == 3 && o->visible && o->shown && o->def->name == "enemy name" && !o->text.empty() && o->text != "???") {
+            if (foes.insert(o->text).second) {
+                EnemyRec& r = recs[o->text]; r.seen++;
+                if (lastArea >= 0 && std::find(r.areas.begin(), r.areas.end(), lastArea) == r.areas.end() && r.areas.size() < 6) r.areas.push_back(lastArea);
+                if (almSeen.insert(o->text).second) { if (FILE* f = fopen(save_path("almanac.txt").c_str(), "ab")) { fprintf(f, "%s\n", o->text.c_str()); fclose(f); } }
+            }
+        }
+        if (!won && findObj(rh, "victory", false)) { won = true; stats["wins"]++; for (auto& n : foes) recs[n].beaten++; }
+        if (won) tokMax = std::max(tokMax, counterVal(rh, "tokens"));
+    }
+    if (!battle && wasBattle) {
+        if (won) stats["tokens"] += tokMax; else stats["fled"]++;
+        vitaDataSave(); trophyCheck();
+    }
+    wasBattle = battle; gInBattle = battle;
+    if (++saveTick % 3600 == 0) { vitaDataSave(); trophyCheck(); }
+}
+static void drawToast(Run* rh) {
+    if (SDL_GetTicks64() > toastUntil || toastText.empty()) return;
+    int W = rh->app->w;
+    gfx::rect(W / 2 - 220, 8, 440, 40, 0x101040, 220);
+    gfx::rect(W / 2 - 220, 8, 440, 3, 0xFFD640, 255);
+    outlinedText(uiFont(20, true), toastText, W / 2 - 220, 10, 440, 38, 0xFFD640, 1 | 4);
+}
+static std::string fmtTime(long long s) { char b[32]; snprintf(b, sizeof b, "%lld:%02lld:%02lld", s / 3600, s / 60 % 60, s % 60); return b; }
+
+static std::vector<std::pair<std::string, int*>> voItems() {
+    return {{"PC ANIMATIONS", &plat::optPcAnim}, {"AUTO BATTLE", &plat::optAuto}, {"FAST BATTLES", &plat::optFast}, {"FRAME SKIP", &plat::optSkip},
+            {"LOADING ICON", &plat::optLoadIcon}, {"PORT CREDIT", &plat::optCredit}, {"ALMANAC", nullptr}, {"STATISTICS", nullptr}, {"TROPHIES", nullptr}, {"BACK", nullptr}};
+}
+static const int VL_H = 38;   // list buttons
+static int voY(Run* rh, int k) { return 74 + k * 41; }   // centre of item k (800x480 game pixels)
 
 static void vitaOptionsOpen(Run* rh, bool fromPause) {
     vitaImages(); almanacLoad(rh->app);
-    vo.open = true; vo.fromPause = fromPause; vo.almanac = false; vo.sel = 0; vo.waitRelease = true;
+    vo.open = true; vo.fromPause = fromPause; vo.almanac = false; vo.screen = 0; vo.sel = 0; vo.waitRelease = true; vitaDataLoad();
     if (!fromPause) snd::pauseDevice(true);
 }
 static void vitaOptionsClose() {
@@ -1690,18 +1808,41 @@ static bool vitaMenu(Run* rh) {
         return false;
     }
     if (vo.waitRelease) { if (anyPadHeld(pad_) || mouseDown()) return true; vo.waitRelease = false; }
-    if (vo.almanac) {
-        auto& L = almCats[vo.cat]; int pages = std::max(1, ((int)L.size() + 7) / 8);
-        if (pr(&PadState::circle)) { vo.almanac = false; return true; }
-        if (pr(&PadState::right) || pr(&PadState::r1)) vo.page = (vo.page + 1) % pages;
-        if (pr(&PadState::left) || pr(&PadState::l1)) vo.page = (vo.page + pages - 1) % pages;
-        if (pr(&PadState::up) || pr(&PadState::triangle)) { vo.cat = (vo.cat + 2) % 3; vo.page = 0; }
-        if (pr(&PadState::down) || pr(&PadState::square)) { vo.cat = (vo.cat + 1) % 3; vo.page = 0; }
-        if (mouseClicked()) { struct { float x, y; } t = {(float)mouseX(), (float)mouseY()};
-            if (t.y < 52) { int c = (int)(t.x / (rh->app->w / 3.f)); if (c >= 0 && c < 3 && c != vo.cat) { vo.cat = c; vo.page = 0; } }
-            else if (t.y > 432 && t.x < 160) vo.page = (vo.page + pages - 1) % pages;
-            else if (t.y > 432 && t.x > rh->app->w - 160) vo.page = (vo.page + 1) % pages;
-            else if (t.y > 432) vo.almanac = false;
+    const int W = rh->app->w, H = rh->app->h;
+    const bool tap = mouseClicked(); const float tx = (float)mouseX(), ty = (float)mouseY();
+    if (vo.screen == 4) {   // almanac detail
+        if (pr(&PadState::circle) || pr(&PadState::cross) || tap) vo.screen = 1;
+        return true;
+    }
+    if (vo.screen == 2 || vo.screen == 3) {   // statistics / trophies
+        int pages = vo.screen == 3 ? (NTROPHY + 5) / 6 : 1;
+        if (pr(&PadState::right) || pr(&PadState::r1) || pr(&PadState::down)) vo.page = (vo.page + 1) % pages;
+        if (pr(&PadState::left) || pr(&PadState::l1) || pr(&PadState::up)) vo.page = (vo.page + pages - 1) % pages;
+        if (pr(&PadState::circle) || (tap && ty > H - 50)) vo.screen = 0;
+        else if (tap && vo.screen == 3) vo.page = (vo.page + 1) % pages;
+        return true;
+    }
+    if (vo.screen == 1) {   // almanac grid: d-pad moves the cursor, L/R category, ✕ details
+        auto& L = almCats[vo.cat]; int n = (int)L.size(); int pages = std::max(1, (n + 7) / 8);
+        if (pr(&PadState::circle)) { vo.screen = 0; return true; }
+        if (pr(&PadState::r1)) { vo.cat = (vo.cat + 1) % 3; vo.page = 0; vo.cur = 0; return true; }
+        if (pr(&PadState::l1)) { vo.cat = (vo.cat + 2) % 3; vo.page = 0; vo.cur = 0; return true; }
+        int idx = vo.page * 8 + vo.cur;
+        if (pr(&PadState::right)) idx++;
+        if (pr(&PadState::left)) idx--;
+        if (pr(&PadState::down)) idx += 4;
+        if (pr(&PadState::up)) idx -= 4;
+        if (n > 0) { idx = ((idx % n) + n) % n; vo.page = idx / 8; vo.cur = idx % 8; }
+        if (pr(&PadState::cross) && n > 0) vo.screen = 4;
+        if (tap) {
+            if (ty < 52) { int c = (int)(tx / (W / 3.f)); if (c >= 0 && c < 3 && c != vo.cat) { vo.cat = c; vo.page = 0; vo.cur = 0; } }
+            else if (ty > H - 50 && tx < 160) { vo.page = (vo.page + pages - 1) % pages; vo.cur = 0; }
+            else if (ty > H - 50 && tx > W - 160) { vo.page = (vo.page + 1) % pages; vo.cur = 0; }
+            else if (ty > H - 50) vo.screen = 0;
+            else for (int i = 0; i < 8; i++) {
+                int cx = 20 + (i % 4) * (CARD_W + 15), cy = 56 + (i / 4) * (CARD_H + 12);
+                if (tx >= cx && tx < cx + CARD_W && ty >= cy && ty < cy + CARD_H && vo.page * 8 + i < n) { vo.cur = i; vo.screen = 4; }
+            }
         }
         return true;
     }
@@ -1709,23 +1850,32 @@ static bool vitaMenu(Run* rh) {
     if (pr(&PadState::up)) vo.sel = (vo.sel + n - 1) % n;
     if (pr(&PadState::down)) vo.sel = (vo.sel + 1) % n;
     int pick = -1;
-    if (mouseClicked()) { struct { float x, y; } t = {(float)mouseX(), (float)mouseY()};
-        for (int k = 0; k < n; k++) if (fabsf(t.y - voY(rh, k)) < VB_H / 2 + 2 && fabsf(t.x - rh->app->w / 2.f) < VB_W / 2 + 40) { vo.sel = k; pick = k; } }
+    if (tap) for (int k = 0; k < n; k++) if (fabsf(ty - voY(rh, k)) < 20 && fabsf(tx - W / 2.f) < VB_W / 2 + 40) { vo.sel = k; pick = k; }
     if (pr(&PadState::cross)) pick = vo.sel;
     if (pr(&PadState::circle)) pick = n - 1;
     if (pick >= 0) {
+        const std::string& it = items[pick].first;
         if (pick == n - 1) vitaOptionsClose();
-        else if (pick == n - 2) { vo.almanac = true; vo.page = 0; vo.cat = 0; }
-        else {
-            int* v = items[pick].second; *v ^= 1; saveBindings();
+        else if (it == "ALMANAC") { vo.screen = 1; vo.page = 0; vo.cat = 0; vo.cur = 0; }
+        else if (it == "STATISTICS") { vo.screen = 2; vo.page = 0; }
+        else if (it == "TROPHIES") { vo.screen = 3; vo.page = 0; trophyCheck(); }
+        else if (int* v = items[pick].second) {
+            *v ^= 1; saveBindings();
             if (v == &optPcAnim) { setPcAnims(optPcAnim); for (Obj* o : rh->objects) { o->raAnimDirOffset = nullptr; o->raAnimFrame = 0; rh->updateAnim(o, false); } }
         }
     }
     return true;
 }
+static void drawFit(int img, int x, int y, int w, int h, bool known) {   // a picture scaled to fit a box, centred
+    const ImgInfo* ii = gfx::info(img); if (!ii) return;
+    float sc = std::min(1.5f, std::min(w / (float)ii->w, h / (float)ii->h));
+    float px = x + w / 2.f - ii->w * sc / 2 + ii->hx * sc, py = y + h / 2.f - ii->h * sc / 2 + ii->hy * sc;
+    gfx::image(img, px, py, sc, sc, 0, known ? 255 : 230, known ? 0xFFFFFF : 0x000000, false);
+}
 static void drawVitaUI(Run* rh) {
     if (!gWorld) return;
     const int W = rh->app->w, H = rh->app->h;
+    drawToast(rh);
     if (!vo.open) {   // our button on the NEW GAME / CONTINUE screen
         float bx, by;
         if (!pz.on && voTitleButton(rh, bx, by)) {
@@ -1735,41 +1885,96 @@ static void drawVitaUI(Run* rh) {
         }
         return;
     }
-    gfx::rect(0, 0, W, H, 0x000000, vo.almanac ? 230 : 200);
-    if (vo.almanac) {
+    gfx::rect(0, 0, W, H, 0x000000, vo.screen ? 230 : 200);
+    if (vo.screen == 1 || vo.screen == 4) {
         static const char* const CAT[3] = {"ENEMIES", "BOSSES", "CHALLENGERS"};
-        for (int c = 0; c < 3; c++) outlinedText(uiFont(c == vo.cat ? 26 : 20, true), CAT[c], c * W / 3, 8, W / 3, 40, c == vo.cat ? 0xFFD640 : 0xB0B0B0, 1 | 4);
         auto& L = almCats[vo.cat]; int pages = std::max(1, ((int)L.size() + 7) / 8);
+        if (vo.screen == 4 && vo.page * 8 + vo.cur < (int)L.size()) {
+            const AlmEntry& e = L[vo.page * 8 + vo.cur];
+            auto it = recs.find(e.name); bool known = almSeen.count(e.name) > 0;
+            EnemyRec r = it != recs.end() ? it->second : EnemyRec();
+            gfx::image(vo.card, 40, 60, 330.f / CARD_W, 330.f / CARD_H, 0, 255, 0xFFFFFF, false);
+            drawFit(e.img, 60, 80, 290, 290, known);
+            outlinedText(uiFont(30, true), known ? e.name : "???", 400, 64, W - 420, 44, 0xFFD640, 4);
+            outlinedText(uiFont(18, true), CAT[vo.cat], 400, 104, W - 420, 26, 0xB0B0B0, 4);
+            char b[96];
+            snprintf(b, sizeof b, "Met in battle:  %d", r.seen); outlinedText(uiFont(20, true), b, 400, 150, W - 420, 30, 0xFFFFFF, 4);
+            snprintf(b, sizeof b, "Beaten:  %d", r.beaten); outlinedText(uiFont(20, true), b, 400, 182, W - 420, 30, 0xFFFFFF, 4);
+            outlinedText(uiFont(20, true), "Seen in:", 400, 222, W - 420, 30, 0xFFFFFF, 4);
+            if (r.areas.empty()) outlinedText(uiFont(18, false), known ? "-" : "???", 410, 254, W - 430, 26, 0xB0B0B0, 4);
+            for (size_t k = 0; k < r.areas.size(); k++) {   // the game's own area name pictures
+                const ImgInfo* ii = gfx::info(r.areas[k]); if (!ii) continue;
+                gfx::image(r.areas[k], 410 + ii->hx, 254 + (int)k * 30 + ii->hy, 1, 1, 0, 255, 0xFFFFFF, false);
+            }
+            gfx::text(uiFont(14, false), "○ back", 0, H - 22, W, 20, 0x9A9A9A, 1 | 4, 255);
+            return;
+        }
+        for (int c = 0; c < 3; c++) outlinedText(uiFont(c == vo.cat ? 26 : 20, true), CAT[c], c * W / 3, 8, W / 3, 40, c == vo.cat ? 0xFFD640 : 0xB0B0B0, 1 | 4);
         int seen = 0; for (auto& e : L) seen += almSeen.count(e.name) ? 1 : 0;
         for (int i = 0; i < 8; i++) {
             int idx = vo.page * 8 + i; if (idx >= (int)L.size()) break;
             int cx = 20 + (i % 4) * (CARD_W + 15), cy = 56 + (i / 4) * (CARD_H + 12);
-            gfx::image(vo.card, cx, cy, 1, 1, 0, 255, 0xFFFFFF, false);
+            gfx::image(i == vo.cur ? vo.cardSel : vo.card, cx, cy, 1, 1, 0, 255, 0xFFFFFF, false);
             const AlmEntry& e = L[idx]; bool known = almSeen.count(e.name) > 0;
-            if (const ImgInfo* ii = gfx::info(e.img)) {   // fit the picture into the card, keep its proportions
-                float sc = std::min(1.f, std::min((CARD_W - 20) / (float)ii->w, (CARD_H - 44) / (float)ii->h));
-                float px = cx + CARD_W / 2.f - (ii->w * sc) / 2 + ii->hx * sc, py = cy + 8 + (CARD_H - 44) / 2.f - (ii->h * sc) / 2 + ii->hy * sc;
-                gfx::image(e.img, px, py, sc, sc, 0, known ? 255 : 230, known ? 0xFFFFFF : 0x000000, false);
-            }
+            drawFit(e.img, cx + 10, cy + 8, CARD_W - 20, CARD_H - 44, known);
             outlinedText(uiFont(18, true), known ? e.name : "???", cx, cy + CARD_H - 34, CARD_W, 30, 0xFFFFFF, 1 | 4);
         }
         char foot[96]; snprintf(foot, sizeof foot, "%d / %d seen     page %d / %d", seen, (int)L.size(), vo.page + 1, pages);
-        outlinedText(uiFont(18, false), "◀ L", 10, H - 44, 150, 40, 0xFFFFFF, 4);
+        outlinedText(uiFont(18, false), "◀", 10, H - 44, 150, 40, 0xFFFFFF, 4);
         outlinedText(uiFont(18, false), foot, 0, H - 44, W, 40, 0xFFFFFF, 1 | 4);
-        outlinedText(uiFont(18, false), "R ▶", W - 160, H - 44, 150, 40, 0xFFFFFF, 2 | 4);
-        gfx::text(uiFont(14, false), "↑↓ category   ◀▶ page   ○ back", 0, H - 18, W, 18, 0x9A9A9A, 1 | 4, 255);
+        outlinedText(uiFont(18, false), "▶", W - 160, H - 44, 150, 40, 0xFFFFFF, 2 | 4);
+        gfx::text(uiFont(14, false), "✛ choose   ✕ details   L/R category   ○ back", 0, H - 18, W, 18, 0x9A9A9A, 1 | 4, 255);
         return;
     }
-    outlinedText(uiFont(30, true), "VITA OPTIONS", 0, 14, W, 44, 0xFFFFFF, 1 | 4);
+    if (vo.screen == 2) {
+        outlinedText(uiFont(30, true), "STATISTICS", 0, 14, W, 44, 0xFFFFFF, 1 | 4);
+        int beaten = 0, met = 0; for (auto& kv : recs) { met += kv.second.seen > 0; beaten += kv.second.beaten > 0; }
+        char b[8][96];
+        snprintf(b[0], 96, "Play time|%s", fmtTime(stats["seconds"]).c_str());
+        snprintf(b[1], 96, "Battles|%lld", stats["battles"]);
+        snprintf(b[2], 96, "Victories|%lld", stats["wins"]);
+        snprintf(b[3], 96, "Ran away / lost|%lld", stats["fled"]);
+        snprintf(b[4], 96, "Faz Tokens earned|%lld", stats["tokens"]);
+        snprintf(b[5], 96, "Different foes met|%d", met);
+        snprintf(b[6], 96, "Different foes beaten|%d", beaten);
+        snprintf(b[7], 96, "Trophies|%d / %d", (int)trophiesGot.size(), NTROPHY);
+        for (int i = 0; i < 8; i++) {
+            std::string t(b[i]); size_t bar = t.find('|');
+            gfx::image(vo.card, 120, 70 + i * 46, (W - 240.f) / CARD_W, 40.f / CARD_H, 0, 255, 0xFFFFFF, false);
+            outlinedText(uiFont(20, true), t.substr(0, bar), 140, 70 + i * 46, W - 280, 40, 0xFFFFFF, 4);
+            outlinedText(uiFont(20, true), t.substr(bar + 1), 140, 70 + i * 46, W - 280, 40, 0xFFD640, 2 | 4);
+        }
+        gfx::text(uiFont(14, false), "○ back", 0, H - 22, W, 20, 0x9A9A9A, 1 | 4, 255);
+        return;
+    }
+    if (vo.screen == 3) {
+        int pages = (NTROPHY + 5) / 6;
+        char t[64]; snprintf(t, sizeof t, "TROPHIES  %d / %d", (int)trophiesGot.size(), NTROPHY);
+        outlinedText(uiFont(30, true), t, 0, 14, W, 44, 0xFFFFFF, 1 | 4);
+        for (int i = 0; i < 6; i++) {
+            int idx = vo.page * 6 + i; if (idx >= NTROPHY) break;
+            bool got = trophiesGot.count(TROPHIES[idx].id) > 0;
+            int y = 66 + i * 58;
+            gfx::image(got ? vo.cardSel : vo.card, 90, y, (W - 180.f) / CARD_W, 52.f / CARD_H, 0, 255, 0xFFFFFF, false);
+            outlinedText(uiFont(20, true), got ? "★" : "☆", 104, y, 40, 52, got ? 0xFFD640 : 0x707070, 1 | 4);
+            outlinedText(uiFont(20, true), TROPHIES[idx].title, 150, y + 2, W - 320, 26, got ? 0xFFD640 : 0xC0C0C0, 4);
+            outlinedText(uiFont(16, false), TROPHIES[idx].desc, 150, y + 26, W - 320, 24, 0xFFFFFF, 4);
+        }
+        char f[48]; snprintf(f, sizeof f, "page %d / %d", vo.page + 1, pages);
+        outlinedText(uiFont(16, false), f, 0, H - 46, W, 24, 0xFFFFFF, 1 | 4);
+        gfx::text(uiFont(14, false), "◀▶ page   ○ back", 0, H - 22, W, 20, 0x9A9A9A, 1 | 4, 255);
+        return;
+    }
+    outlinedText(uiFont(28, true), "VITA OPTIONS", 0, 10, W, 40, 0xFFFFFF, 1 | 4);
     auto items = voItems();
     for (int k = 0; k < (int)items.size(); k++) {
         int y = voY(rh, k);
-        gfx::image(k == vo.sel ? vo.btnSel : vo.btn, W / 2 - VB_W / 2, y - VB_H / 2, 1, 1, 0, 255, 0xFFFFFF, false);
+        gfx::image(k == vo.sel ? vo.lbtnSel : vo.lbtn, W / 2 - VB_W / 2, y - 19, 1, 1, 0, 255, 0xFFFFFF, false);
         std::string label = items[k].first;
         if (items[k].second) label += *items[k].second ? ":  ON" : ":  OFF";
-        outlinedText(uiFont(22, true), label, W / 2 - VB_W / 2, y - VB_H / 2, VB_W, VB_H, 0xFFFFFF, 1 | 4);
+        outlinedText(uiFont(20, true), label, W / 2 - VB_W / 2, y - 19, VB_W, 38, 0xFFFFFF, 1 | 4);
     }
-    gfx::text(uiFont(14, false), "✕ change   ○ back", 0, H - 22, W, 20, 0x9A9A9A, 1 | 4, 255);
+    gfx::text(uiFont(14, false), "✕ change   ○ back", 0, H - 18, W, 18, 0x9A9A9A, 1 | 4, 255);
 }
 
 static bool pauseMenu(Run* rh) {
@@ -1835,6 +2040,8 @@ void Run::draw() {
     if (persp && !gWorld && !ENVC("FNAF_NOPERSP")) gfx::beginCapture(fr->bg); else persp = nullptr;
     std::vector<Obj*> sorted(objects.begin(), objects.end());
     std::stable_sort(sorted.begin(), sorted.end(), [](Obj* a, Obj* b) { return a->z < b->z; });
+    std::vector<std::vector<Obj*>> byLayer(std::max<size_t>(fr->layers.size(), 1) + 16);   // one pass instead of one per layer
+    for (Obj* o : sorted) if (o->layer >= 0 && o->layer < (int)byLayer.size()) byLayer[o->layer].push_back(o);
     // the CRT filter goes under the on-screen joystick's layer (the minigame picture only)
     int crtLayer = -1;
     if (plat::optCRT) for (Obj* o : objects) if (!o->dead && o->def->name == "vjoy_dpad.Active") { crtLayer = o->layer; break; }
@@ -1865,8 +2072,8 @@ void Run::draw() {
             if (b.img >= 0) gfx::image(b.img, b.x - ox + (gfx::info(b.img) ? gfx::info(b.img)->hx : 0), b.y - oy + (gfx::info(b.img) ? gfx::info(b.img)->hy : 0), 1, 1, 0, b.alpha, 0xFFFFFF, b.add);
             else gfx::rect(b.x - (int)ox, b.y - (int)oy, b.w, b.h, b.color, b.alpha);
         }
-        for (Obj* o : sorted) {
-            if (o->layer != (int)L || o->dead || !o->visible || !o->shown) continue;
+        for (Obj* o : byLayer[L]) {
+            if (o->dead || !o->visible || !o->shown) continue;
             if (ex.open && frameIndex == OPT_FRAME && L == 3) continue;   // Extra Options replaces the Options items
             if (o == persp) {
                 float fB = 150.0f / 768.0f;
@@ -1956,7 +2163,7 @@ void Run::draw() {
         gfx::text(uiFont(16, true), "Ported to PS Vita by Nox", app->w - 310, 6, 300, 22, 0xFFFFFF, 2, 230);
         gfx::text(uiFont(14, false), (std::string("V ") + PORT_VERSION).c_str(), app->w - 310, 26, 300, 20, 0xDDDDDD, 2, 230);
     }
-    drawPause(this);
+    if (!vo.open) drawPause(this);
     drawVitaUI(this);
 }
 
@@ -2103,6 +2310,8 @@ int main(int argc, char** argv) {
             if (lag > frameMs * 3) lag = 0;
             dt = frameMs;
         } else if (gWorld && !headless) { lag = 0; dt = frameMs; }
+        extern bool gInBattle;
+        if (gWorld && plat::optFast && gInBattle) steps *= 2;   // Fast battles: two logic frames per screen frame
         if (ENVC("FNAF_FORCESKIP") && gWorld) steps = atoi(ENVC("FNAF_FORCESKIP"));   // test: pretend the frame took longer
         uint64_t pf0 = SDL_GetPerformanceCounter();
         for (int st = 0; st < steps; st++) {
