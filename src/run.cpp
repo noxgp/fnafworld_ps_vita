@@ -1000,7 +1000,7 @@ void Run::moveBall(Obj* o) {
     o->x += ix; o->y += iy; o->ballFX -= ix; o->ballFY -= iy;
 }
 void Run::moveObjects() {
-    if (const char* wn = ENVC("FNAF_WATCH")) { static int lastT = -1000; if ((int)timer < lastT) lastT = -1000; if ((int)timer - lastT >= 100) { lastT = (int)timer; for (Obj* q : objects) if (!q->dead && q->def->name == wn) LOG("t=%d watch %s %d,%d L%d dir=%d spd=%d mv=%d vis=%d shown=%d img=%d anim=%d v1=%g v2=%g\n", (int)timer, wn, q->x, q->y, q->layer, q->rcDir, q->rcSpeed, q->mv ? q->mv->type : -1, q->visible, q->shown, q->img, q->raAnimOn, q->values.size() > 1 ? q->values[1].getDouble() : 0, q->values.size() > 2 ? q->values[2].getDouble() : 0); } }
+    if (const char* wn = ENVC("FNAF_WATCH")) { static int lastT = -1000; if ((int)timer < lastT) lastT = -1000; if ((int)timer - lastT >= 100) { lastT = (int)timer; for (Obj* q : objects) if (!q->dead && q->def->name == wn) LOG("t=%d watch %s %d,%d L%d dir=%d spd=%d mv=%d vis=%d shown=%d img=%d anim=%d v1=%g v2=%g\n", (int)timer, wn, q->x, q->y, q->layer, q->rcDir, q->rcSpeed, q->mv ? q->mv->type : -1, q->visible, q->shown, q->img, q->raAnimOn, q->values.size() > 1 ? q->values[1].getDouble() : 0, q->values.size() > 11 ? q->values[11].getDouble() : 0); } }
     if (const char* pk = ENVC("FNAF_POKE")) { static bool done = false; char nm[64]; int i1, v1, i2, v2, t; if (!done && sscanf(pk, "%63[^:]:%d=%d;%d=%d@%d", nm, &i1, &v1, &i2, &v2, &t) == 6 && (int)timer >= t) { done = true; for (Obj* q : objects) if (!q->dead && q->def->name == nm) { if ((int)q->values.size() <= std::max(i1, i2)) q->values.resize(std::max(i1, i2) + 1); q->values[i1] = Value(v1); q->values[i2] = Value(v2); } } }
     for (size_t k = 0; k < objects.size(); k++) {
         Obj* o = objects[k];
