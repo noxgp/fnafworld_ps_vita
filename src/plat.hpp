@@ -59,6 +59,7 @@ int mouseX();        // frame coordinates
 int mouseY();
 bool mouseDown();
 bool mouseClicked();  // went down this poll
+void consumeClick();
 bool keyDown(int vk);
 bool keyPressed(int vk);
 const std::vector<Touch>& touches();

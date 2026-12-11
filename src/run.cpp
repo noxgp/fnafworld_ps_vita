@@ -165,6 +165,22 @@ Obj* Run::createObject(short oi, int x, int y, int layer, short hfii) {
         }
         default: break;
     }
+    if (gWorld && d->type != 2 && !d->moves.empty()) {   // FNaF World gives counters (damage numbers) and texts movements too
+        o->mv = &d->moves[0]; o->mvType = o->mv->type;
+        unsigned m = (unsigned)o->mv->dirAtStart; std::vector<int> ds;
+        for (int k = 0; k < 32; k++) if ((m >> k) & 1) ds.push_back(k);
+        o->rcDir = ds.empty() ? 0 : ds[random((int)ds.size())];
+        if (o->mv->type == 4) {
+            o->ballSpeed = o->mv->mbSpeed << 8; o->rcSpeed = o->mv->mbSpeed;
+            o->mvStopped = !o->mv->moveAtStart;
+            if (o->mvStopped) { o->ballStop = o->rcSpeed | 0x8000; o->rcSpeed = 0; o->ballSpeed = 0; }
+        }
+        if (o->mv->type == 5 && !o->mv->steps.empty()) {
+            o->mtXS = x; o->mtYS = y; o->mvStopped = false;
+            pathGo(o, 0);
+            if (!o->mv->moveAtStart) pathStop(o);
+        }
+    }
     if (d->flags & 4) {   // global object: restore values from previous frame
         auto it = globals.find(oi);
         if (it != globals.end()) {
@@ -774,6 +790,17 @@ void Run::bboxRaw(Obj* o, int& x1, int& y1, int& x2, int& y2) {
     if (o->type == 3) {
         int w = o->boxW, h = o->boxH;
         x1 = o->x; y1 = o->y; x2 = o->x + w; y2 = o->y + h; return;
+    }
+    if (gWorld && o->type == 7 && o->def->dtype == 1 && !o->def->cframes.empty()) {
+        // digits counter: the runtime's rectangle ends at the object's position (x - width .. x, y - height .. y)
+        std::string sv = o->cval.t == Value::DBL ? fmt_double(o->cval.d) : std::to_string(o->cval.getInt());
+        int tw = 0, th = 0;
+        for (char ch : sv) {
+            int idx = ch >= '0' && ch <= '9' ? ch - '0' : ch == '-' ? 10 : ch == '+' ? 11 : ch == '.' ? 12 : ch == 'e' ? 13 : -1;
+            if (idx < 0 || idx >= (int)o->def->cframes.size() || o->def->cframes[idx] < 0) continue;
+            if (const ImgInfo* ii = gfx::info(o->def->cframes[idx])) { tw += ii->w; th = std::max(th, ii->h); }
+        }
+        x1 = o->x - tw; y1 = o->y - th; x2 = o->x; y2 = o->y; return;
     }
     x1 = o->x; y1 = o->y; x2 = o->x + o->boxW; y2 = o->y + o->boxH;
 }

@@ -776,6 +776,7 @@ int mouseX() { return mx; }
 int mouseY() { return my; }
 bool mouseDown() { return mdown; }
 bool mouseClicked() { bool c = mclick; return c; }
+void consumeClick() { mclick = false; newT.clear(); }   // the extra (skipped-frame) logic steps must not see a tap twice
 bool keyDown(int k) { return k >= 0 && k < 256 && vk[k]; }
 bool keyPressed(int k) { return false; }
 bool quitRequested() { return quitReq; }
@@ -1647,7 +1648,7 @@ void Run::draw() {
                         float cx = x - tw;
                         // FNaF World's victory box puts its numbers flush against the box border on this screen size;
                         // pull them in a little so they sit inside the box
-                        if (gWorld && (d->name == "exp earned" || d->name == "tokens")) cx -= 16;
+                        if (gWorld && (d->name == "exp earned" || d->name == "tokens")) { cx -= 16; y -= 8; }
                         for (int h : imgs) { auto* ii = gfx::info(h); if (!ii) continue; if (gWorld) gfx::image(h, cx + ii->hx, y - th + ii->hy, 1, 1, 0, op, 0xFFFFFF, false); /* top-left at the rectangle, like the runtime */ else gfx::image(h, cx + ii->hx, y - th + ii->hy, 1, 1, 0, op, 0xFFFFFF, false); cx += ii->w; }
                     } else if (d->dtype == 4 && !d->cframes.empty()) {
                         int n = (int)d->cframes.size();
@@ -1787,6 +1788,7 @@ int main(int argc, char** argv) {
     plat::AW = app->w; plat::AH = app->h;
     gfx::setFonts(&app->fonts);
     if (gWorld) { applyPcAnims(app); setPcAnims(plat::optPcAnim); }
+    if (const char* dc = ENVC("FNAF_DUMPCTR")) for (auto& kv : app->ois) if (kv.second->name == dc) { OIDef* d = kv.second; LOG("ctr %s type=%d dtype=%d flags=%x frames:", dc, d->type, d->dtype, d->dflags); for (int h : d->cframes) LOG(" %d", h); LOG("\n"); }
     bool headless = ENVC("FNAF_HEADLESS") != nullptr;
     if (!headless || ENVC("FNAF_AUDIO")) snd::init(); else snd::initSilent();
     const char* scr = ENVC("FNAF_SCRIPT");
@@ -1821,10 +1823,26 @@ int main(int argc, char** argv) {
         plat::cursorAllowed = !gWorld && rh->frameIndex != 3 && plat::optStick;
         if (gWorld) worldControls(rh);
         else if (bindMenu(rh)) plat::blockInput(); else { menuNav(rh); controlButtons(rh); }
-        rh->timerDelta = dt; rh->timer += dt;
-        if (headless && !ENVC("FNAF_AUDIO")) snd::advance((int)dt);
+        // FNaF World runs its logic once per 60 Hz frame. When the Vita cannot draw every frame, run the missed
+        // logic frames without drawing them (at most 2 extra), so the game keeps its real speed instead of slow motion.
+        int steps = 1;
+        static int64_t lag = 0;
+        if (gWorld && !headless) {
+            lag += dt - frameMs;
+            if (lag < 0) lag = 0;
+            while (lag >= frameMs && steps < 3) { steps++; lag -= frameMs; }
+            if (lag > frameMs * 3) lag = 0;
+            dt = frameMs;
+        }
+        if (ENVC("FNAF_FORCESKIP") && gWorld) steps = atoi(ENVC("FNAF_FORCESKIP"));   // test: pretend the frame took longer
         uint64_t pf0 = SDL_GetPerformanceCounter();
-        rh->step();
+        for (int st = 0; st < steps; st++) {
+            if (st > 0) { plat::prevPad = plat::pad_; plat::consumeClick(); worldControls(rh); }
+            rh->timerDelta = dt; rh->timer += dt;
+            if (headless && !ENVC("FNAF_AUDIO")) snd::advance((int)dt);
+            rh->step();
+            if (rh->nextFrame >= 0 || rh->quit) break;
+        }
         uint64_t pf1 = SDL_GetPerformanceCounter();
         if (!gWorld) panelCursorAfterStep(rh);
         if (rh->nextFrame >= 0 && !rh->quit) {
