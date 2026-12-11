@@ -1,3 +1,4 @@
+#include <set>
 // FNaF3 Vita port - SDL2 platform: rendering, audio, input, main loop
 #include "run.hpp"
 #include <SDL2/SDL.h>
@@ -113,7 +114,21 @@ bool init(int appW, int appH, int screenW, int screenH) {
     return true;
 }
 void shutdown() { if (pak) fclose(pak); }
-const ImgInfo* info(int h) { if (h < 0 || h >= (int)infos.size() || infos[h].sz == 0) return nullptr; return &infos[h]; }
+// pictures the port draws itself (Vita Options buttons and panels), above all pak handles
+static const int CUSTOM_BASE = 1 << 20;
+static std::vector<ImgInfo> cinfos; static std::vector<SDL_Texture*> ctexs;
+const ImgInfo* info(int h) {
+    if (h >= CUSTOM_BASE) { h -= CUSTOM_BASE; return h < (int)cinfos.size() ? &cinfos[h] : nullptr; }
+    if (h < 0 || h >= (int)infos.size() || infos[h].sz == 0) return nullptr; return &infos[h];
+}
+int makeImage(int w, int h, const uint8_t* rgba) {
+    SDL_Texture* t = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, w, h);
+    if (!t) return -1;
+    SDL_UpdateTexture(t, nullptr, rgba, w * 4); SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+    ImgInfo ii; ii.sz = 1; ii.tf = 1; ii.tw = w; ii.th = h; ii.w = w; ii.h = h;
+    cinfos.push_back(ii); ctexs.push_back(t);
+    return CUSTOM_BASE + (int)ctexs.size() - 1;
+}
 
 static void evict() {
     while (texBytes > TEX_BUDGET && !lru.empty()) {
@@ -182,6 +197,7 @@ void prefetchAsync(const std::vector<int>& imgs) {
 }
 
 static SDL_Texture* tex(int h) {
+    if (h >= CUSTOM_BASE) return h - CUSTOM_BASE < (int)ctexs.size() ? ctexs[h - CUSTOM_BASE] : nullptr;
     auto it = texs.find(h);
     if (it != texs.end()) { lru.erase(it->second.it); lru.push_front(h); it->second.it = lru.begin(); return it->second.t; }
     const ImgInfo* ii = info(h); if (!ii) return nullptr;
@@ -205,6 +221,7 @@ static SDL_Texture* makeTex(int h, std::vector<uint8_t>& b) {
 }
 
 bool alphaAt(int h, int px, int py) {
+    if (h >= CUSTOM_BASE) return true;
     const ImgInfo* ii = info(h); if (!ii) return false;
     if (px < 0 || py < 0 || px >= ii->w || py >= ii->h) return false;
     if (ii->tf == 3) return true;
@@ -741,7 +758,7 @@ int bindPreset = 0;               // 0 classic, 1 custom
 int bindCustom[A_COUNT];
 // Extra Options (things the Android release doesn't have): camera arrows follow the map (1) or cycle (0),
 // right-stick cursor, menu blips, title-screen credit, loading icon
-int optCamMap = 1, optStick = 1, optMenuSnd = 1, optCredit = 1, optLoadIcon = 1, optCRT = 0, optPcAnim = 1;
+int optCamMap = 1, optStick = 1, optMenuSnd = 1, optCredit = 1, optLoadIcon = 1, optCRT = 0, optPcAnim = 1, optAuto = 0, optSkip = 1;
 static bool physBtn(const PadState& p, int b) {
     switch (b) { case 0: return p.cross; case 1: return p.circle; case 2: return p.square; case 3: return p.triangle;
                  case 4: return p.l1; case 5: return p.r1; case 6: return p.select; default: return false; }
@@ -755,18 +772,20 @@ void loadBindings() {
     FILE* f = fopen(bindFile().c_str(), "r"); if (!f) return;
     int p = 0; if (fscanf(f, "preset %d", &p) == 1) bindPreset = p ? 1 : 0;
     for (int i = 0; i < A_COUNT; i++) { int b; if (fscanf(f, " %d", &b) != 1) break; bindCustom[i] = (b >= -1 && b < 7) ? b : kClassic[i]; }
-    int e[7];
-    int n = fscanf(f, " extra %d %d %d %d %d %d %d", &e[0], &e[1], &e[2], &e[3], &e[4], &e[5], &e[6]);
+    int e[9];
+    int n = fscanf(f, " extra %d %d %d %d %d %d %d %d %d", &e[0], &e[1], &e[2], &e[3], &e[4], &e[5], &e[6], &e[7], &e[8]);
     if (n >= 5) { optCamMap = !!e[0]; optStick = !!e[1]; optMenuSnd = !!e[2]; optCredit = !!e[3]; optLoadIcon = !!e[4]; }
     if (n >= 6) optCRT = !!e[5];
     if (n >= 7) optPcAnim = !!e[6];
+    if (n >= 8) optAuto = !!e[7];
+    if (n >= 9) optSkip = !!e[8];
     fclose(f);
 }
 void saveBindings() {
     FILE* f = fopen(bindFile().c_str(), "w"); if (!f) return;
     fprintf(f, "preset %d\n", bindPreset);
     for (int i = 0; i < A_COUNT; i++) fprintf(f, "%d ", bindCustom[i]);
-    fprintf(f, "\nextra %d %d %d %d %d %d %d\n", optCamMap, optStick, optMenuSnd, optCredit, optLoadIcon, optCRT, optPcAnim); fclose(f);
+    fprintf(f, "\nextra %d %d %d %d %d %d %d %d %d\n", optCamMap, optStick, optMenuSnd, optCredit, optLoadIcon, optCRT, optPcAnim, optAuto, optSkip); fclose(f);
 }
 static int AW = 1024, AH = 768;
 const std::vector<Touch>& touches() { return tch; }
@@ -1022,8 +1041,11 @@ static Obj* findByName(Run* rh, const std::string& n, bool vis) { return findObj
 //   D-pad / left stick = walk (holds the on-screen arrows), square / triangle / circle = attack 1 / 2 / 3,
 //   L = switch party, R = hold RUN, cross = tap the middle of the screen (dialogue, "next")
 bool gWorld = false;
+static void autoBattle(Run* rh); static void almanacTrack(Run* rh);
 static void worldControls(Run* rh) {
     using namespace plat;
+    almanacTrack(rh);
+    if (optAuto) autoBattle(rh);
     auto pressed = [&](bool PadState::*b) { return pad_.*b && !(prevPad.*b); };
     const char* dir = pad_.up ? "button up" : pad_.down ? "button down" : pad_.left ? "button left" : pad_.right ? "button right" : nullptr;
     const char* hold = dir ? dir : (pad_.r1 ? "RUN" : nullptr);
@@ -1494,7 +1516,7 @@ bool havePcAnims(); void setPcAnims(bool on);
 // items: RESUME, [PC ANIMS ON/OFF (FNaF World with pcanim.map)], QUIT
 static std::vector<std::string> pzItems() {
     std::vector<std::string> v = {"RESUME"};
-    if (gWorld && havePcAnims()) v.push_back(plat::optPcAnim ? "PC ANIMS  ON" : "PC ANIMS  OFF");
+    if (gWorld) v.push_back("VITA OPTIONS");
     v.push_back(gWorld ? "QUIT TO TITLE" : "QUIT TO MENU");
     return v;
 }
@@ -1502,8 +1524,257 @@ static int pzY(Run* rh, int k, int n) {   // centre line of item k, in game pixe
     const float sy = rh->app->h / 768.f;
     return n <= 2 ? (int)((380 + k * 100) * sy) : (int)((350 + k * 90) * sy);
 }
+// ------------------------------------------------------------ FNaF World: Vita Options + Almanac
+// Port-only features (not in the PC or Android versions). Opened from the NEW GAME / CONTINUE screen
+// (button under CONTINUE, or △) and from the pause menu. Buttons are drawn by the port in the style of the
+// game's purple menu buttons.
+static struct VitaUI {
+    bool open = false, fromPause = false, almanac = false, waitRelease = false;
+    int sel = 0, page = 0, cat = 0;
+    int btn = -1, btnSel = -1, card = -1, cardSel = -1;   // port-made pictures
+} vo;
+struct AlmEntry { std::string name; int img = -1; };
+static std::vector<AlmEntry> almCats[3];   // enemies, bosses, challengers
+static std::set<std::string> almSeen;
+static bool almLoaded = false;
+
+static void outlinedText(int font, const std::string& t, int x, int y, int w, int h, uint32_t col, int flags) {
+    for (int dy = -2; dy <= 2; dy += 2) for (int dx = -2; dx <= 2; dx += 2) if (dx || dy) gfx::text(font, t, x + dx, y + dy, w, h, 0x101010, flags, 255);
+    gfx::text(font, t, x, y, w, h, col, flags, 255);
+}
+// glossy purple bar with a dark rim, like the game's NEW GAME / CONTINUE buttons
+static int makeButtonImage(int w, int h, bool lit) {
+    std::vector<uint8_t> px((size_t)w * h * 4, 0);
+    const float r = 9;
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        float cx = std::min<float>(x + 0.5f, w - x - 0.5f), cy = std::min<float>(y + 0.5f, h - y - 0.5f);
+        float a = 1;
+        if (cx < r && cy < r) { float d = r - sqrtf((r - cx) * (r - cx) + (r - cy) * (r - cy)); a = std::max(0.f, std::min(1.f, d + 0.5f)); }
+        if (a <= 0) continue;
+        float t = (float)y / (h - 1);
+        float R = 168 - 70 * t, G = 70 - 30 * t, B = 178 - 60 * t;          // purple, darker at the bottom
+        if (t < 0.45f) { float g = 0.35f * (1 - t / 0.45f); R += (255 - R) * g; G += (255 - G) * g; B += (255 - B) * g; }   // gloss
+        bool rim = cx < 3 || cy < 3;
+        if (rim) { R = lit ? 255 : 40; G = lit ? 214 : 14; B = lit ? 64 : 58; }
+        if (lit && !rim) { R = std::min(255.f, R + 30); G = std::min(255.f, G + 20); B = std::min(255.f, B + 30); }
+        uint8_t* p = &px[((size_t)y * w + x) * 4];
+        p[0] = (uint8_t)R; p[1] = (uint8_t)G; p[2] = (uint8_t)B; p[3] = (uint8_t)(a * 255);
+    }
+    return gfx::makeImage(w, h, px.data());
+}
+// dark-blue card with a light rim, like the shop's item boxes
+static int makeCardImage(int w, int h, bool lit) {
+    std::vector<uint8_t> px((size_t)w * h * 4, 0);
+    const float r = 8;
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        float cx = std::min<float>(x + 0.5f, w - x - 0.5f), cy = std::min<float>(y + 0.5f, h - y - 0.5f);
+        float a = 1;
+        if (cx < r && cy < r) { float d = r - sqrtf((r - cx) * (r - cx) + (r - cy) * (r - cy)); a = std::max(0.f, std::min(1.f, d + 0.5f)); }
+        if (a <= 0) continue;
+        bool rim = cx < 3 || cy < 3;
+        uint8_t* p = &px[((size_t)y * w + x) * 4];
+        if (rim) { p[0] = lit ? 255 : 210; p[1] = lit ? 214 : 220; p[2] = lit ? 64 : 235; }
+        else { p[0] = 10; p[1] = 22; p[2] = (uint8_t)(70 + 30 * y / h); }
+        p[3] = (uint8_t)(a * (rim ? 255 : 235));
+    }
+    return gfx::makeImage(w, h, px.data());
+}
+static const int VB_W = 266, VB_H = 54, CARD_W = 180, CARD_H = 150;
+static void vitaImages() {
+    if (vo.btn >= 0) return;
+    vo.btn = makeButtonImage(VB_W, VB_H, false); vo.btnSel = makeButtonImage(VB_W, VB_H, true);
+    vo.card = makeCardImage(CARD_W, CARD_H, false); vo.cardSel = makeCardImage(CARD_W, CARD_H, true);
+}
+
+// Almanac contents come from the game's own battle events: "enemy type == N" / "boss == N" set the enemy's
+// name and force the picture's animation; challengers are the party characters met in challenger battles.
+static int animFirstFrame(OIDef* d, int an) {
+    if (!d || !d->anims || an < 0 || an >= d->anims->nAnim || !d->anims->exists[an]) return -1;
+    for (AnimDir* dir : d->anims->anims[an]->dirs) if (dir && !dir->frames.empty()) return dir->frames[0];
+    return -1;
+}
+static void almanacLoad(App* app) {
+    if (almLoaded) return; almLoaded = true;
+    FrameDef fd; if (!app->loadFrame(5, fd)) return;
+    std::map<int, AlmEntry> en, bo; std::vector<AlmEntry> ch; std::set<std::string> names;
+    for (auto& g : fd.groups) {
+        int etype = -1, boss = -1; bool chal = false;
+        for (auto& c : g.c) {
+            OIDef* d = app->oi(c.oi); if (!d || c.p.empty()) continue;
+            int v;
+            if (d->type == 7 && c.p[0].exp.cmp == 0 && c.p[0].exp.constInt(v)) { if (d->name == "enemy type") etype = v; else if (d->name == "boss") boss = v; }
+            if (d->name == "character 2") chal = true;
+        }
+        if (etype < 0 && boss < 0) continue;
+        std::string name; int img = -1;
+        for (auto& a : g.a) {
+            OIDef* d = app->oi(a.oi); if (!d || a.p.empty()) continue;
+            if (d->name == "enemy name" && name.empty()) for (auto& t : a.p[0].exp.toks) if (!t.s.empty()) { name = t.s; break; }
+            if ((d->name == "target" || d->name == "character 2") && a.p[0].code == 10 && img < 0) img = animFirstFrame(d, a.p[0].s1);
+        }
+        if (name.empty() || name == "???" || img < 0) continue;
+        if (etype > 0 && etype < 50 && name.find_first_of("%_>") != std::string::npos) continue;   // glitched names stay secret
+        AlmEntry e; e.name = name; e.img = img;
+        if (etype > 0) { if (!en.count(etype)) en[etype] = e; }
+        else if (boss > 0) { if (!bo.count(boss) && !names.count(name)) bo[boss] = e; }
+        else if (boss == 0 && chal && !names.count(name)) ch.push_back(e);
+        names.insert(name);
+    }
+    for (auto& kv : en) almCats[0].push_back(kv.second);
+    for (auto& kv : bo) almCats[1].push_back(kv.second);
+    almCats[2] = ch;
+    if (FILE* f = fopen(save_path("almanac.txt").c_str(), "rb")) {
+        char line[128]; while (fgets(line, sizeof line, f)) { std::string t(line); while (!t.empty() && (t.back() == '\n' || t.back() == '\r')) t.pop_back(); if (!t.empty()) almSeen.insert(t); }
+        fclose(f);
+    }
+    LOG("almanac: %d enemies, %d bosses, %d challengers, %d seen\n", (int)almCats[0].size(), (int)almCats[1].size(), (int)almCats[2].size(), (int)almSeen.size());
+}
+// every frame in battle: remember the enemy whose name is on screen
+static void almanacTrack(Run* rh) {
+    static int tick = 0; if (++tick % 30) return;
+    for (Obj* o : rh->objects) {
+        if (o->dead || o->type != 3 || !o->visible || !o->shown || o->def->name != "enemy name" || o->text.empty()) continue;
+        if (!almSeen.insert(o->text).second) continue;
+        if (FILE* f = fopen(save_path("almanac.txt").c_str(), "ab")) { fprintf(f, "%s\n", o->text.c_str()); fclose(f); }
+    }
+}
+
+// Auto battle: while the attack buttons are up, press one of the ready ones about once a second
+static void autoBattle(Run* rh) {
+    static uint64_t last = 0;
+    uint64_t now = SDL_GetTicks64();
+    if (now - last < 900) return;
+    std::vector<Obj*> v;
+    for (Obj* o : rh->objects) if (!o->dead && o->visible && o->shown && o->def->name == "button" && (!o->mv || o->mtSpeed == 0)) v.push_back(o);
+    if (v.empty()) return;
+    last = now;
+    tapObj(rh, v[rand() % v.size()]);
+}
+
+static std::vector<std::pair<std::string, int*>> voItems() {
+    return {{"PC ANIMATIONS", &plat::optPcAnim}, {"AUTO BATTLE", &plat::optAuto}, {"FRAME SKIP", &plat::optSkip},
+            {"LOADING ICON", &plat::optLoadIcon}, {"PORT CREDIT", &plat::optCredit}, {"ALMANAC", nullptr}, {"BACK", nullptr}};
+}
+static int voY(Run* rh, int k) { return 92 + k * 54; }   // centre of item k (800x480 game pixels)
+
+static void vitaOptionsOpen(Run* rh, bool fromPause) {
+    vitaImages(); almanacLoad(rh->app);
+    vo.open = true; vo.fromPause = fromPause; vo.almanac = false; vo.sel = 0; vo.waitRelease = true;
+    if (!fromPause) snd::pauseDevice(true);
+}
+static void vitaOptionsClose() {
+    vo.open = false; vo.almanac = false;
+    if (!vo.fromPause) { snd::pauseDevice(false); pz.waitRelease = true; }
+}
+// the NEW GAME / CONTINUE screen: our button sits one step below CONTINUE
+static bool voTitleButton(Run* rh, float& x, float& y) {
+    if (rh->frameIndex != 3) return false;
+    Obj* ng = findObj(rh, "new game", true); Obj* co = findObj(rh, "continue", true);
+    if (!ng || !co) return false;
+    float x1, y1, x2, y2;
+    if (!objScreenCenter(rh, ng, x1, y1) || !objScreenCenter(rh, co, x2, y2)) return false;
+    x = x2; y = y2 + (y2 - y1);
+    return true;
+}
+// returns true while the Vita Options (or the Almanac) is open: the game is frozen
+static bool vitaMenu(Run* rh) {
+    using namespace plat;
+    if (!gWorld) return false;
+    auto pr = [&](bool PadState::*b) { return pad_.*b && !(prevPad.*b); };
+    if (!vo.open) {
+        float bx, by;
+        if (pz.on || !voTitleButton(rh, bx, by)) return false;
+        bool hit = pr(&PadState::triangle);
+        if (mouseClicked() && fabsf(mouseX() - bx) < VB_W / 2 && fabsf(mouseY() - by) < VB_H / 2) hit = true;
+        if (hit) { vitaOptionsOpen(rh, false); return true; }
+        return false;
+    }
+    if (vo.waitRelease) { if (anyPadHeld(pad_) || mouseDown()) return true; vo.waitRelease = false; }
+    if (vo.almanac) {
+        auto& L = almCats[vo.cat]; int pages = std::max(1, ((int)L.size() + 7) / 8);
+        if (pr(&PadState::circle)) { vo.almanac = false; return true; }
+        if (pr(&PadState::right) || pr(&PadState::r1)) vo.page = (vo.page + 1) % pages;
+        if (pr(&PadState::left) || pr(&PadState::l1)) vo.page = (vo.page + pages - 1) % pages;
+        if (pr(&PadState::up) || pr(&PadState::triangle)) { vo.cat = (vo.cat + 2) % 3; vo.page = 0; }
+        if (pr(&PadState::down) || pr(&PadState::square)) { vo.cat = (vo.cat + 1) % 3; vo.page = 0; }
+        if (mouseClicked()) { struct { float x, y; } t = {(float)mouseX(), (float)mouseY()};
+            if (t.y < 52) { int c = (int)(t.x / (rh->app->w / 3.f)); if (c >= 0 && c < 3 && c != vo.cat) { vo.cat = c; vo.page = 0; } }
+            else if (t.y > 432 && t.x < 160) vo.page = (vo.page + pages - 1) % pages;
+            else if (t.y > 432 && t.x > rh->app->w - 160) vo.page = (vo.page + 1) % pages;
+            else if (t.y > 432) vo.almanac = false;
+        }
+        return true;
+    }
+    auto items = voItems(); int n = (int)items.size();
+    if (pr(&PadState::up)) vo.sel = (vo.sel + n - 1) % n;
+    if (pr(&PadState::down)) vo.sel = (vo.sel + 1) % n;
+    int pick = -1;
+    if (mouseClicked()) { struct { float x, y; } t = {(float)mouseX(), (float)mouseY()};
+        for (int k = 0; k < n; k++) if (fabsf(t.y - voY(rh, k)) < VB_H / 2 + 2 && fabsf(t.x - rh->app->w / 2.f) < VB_W / 2 + 40) { vo.sel = k; pick = k; } }
+    if (pr(&PadState::cross)) pick = vo.sel;
+    if (pr(&PadState::circle)) pick = n - 1;
+    if (pick >= 0) {
+        if (pick == n - 1) vitaOptionsClose();
+        else if (pick == n - 2) { vo.almanac = true; vo.page = 0; vo.cat = 0; }
+        else {
+            int* v = items[pick].second; *v ^= 1; saveBindings();
+            if (v == &optPcAnim) { setPcAnims(optPcAnim); for (Obj* o : rh->objects) { o->raAnimDirOffset = nullptr; o->raAnimFrame = 0; rh->updateAnim(o, false); } }
+        }
+    }
+    return true;
+}
+static void drawVitaUI(Run* rh) {
+    if (!gWorld) return;
+    const int W = rh->app->w, H = rh->app->h;
+    if (!vo.open) {   // our button on the NEW GAME / CONTINUE screen
+        float bx, by;
+        if (!pz.on && voTitleButton(rh, bx, by)) {
+            vitaImages();
+            gfx::image(vo.btn, bx - VB_W / 2, by - VB_H / 2, 1, 1, 0, 255, 0xFFFFFF, false);
+            outlinedText(uiFont(26, true), "VITA OPTIONS", (int)bx - VB_W / 2, (int)by - VB_H / 2, VB_W, VB_H, 0xFFFFFF, 1 | 4);
+        }
+        return;
+    }
+    gfx::rect(0, 0, W, H, 0x000000, vo.almanac ? 230 : 200);
+    if (vo.almanac) {
+        static const char* const CAT[3] = {"ENEMIES", "BOSSES", "CHALLENGERS"};
+        for (int c = 0; c < 3; c++) outlinedText(uiFont(c == vo.cat ? 26 : 20, true), CAT[c], c * W / 3, 8, W / 3, 40, c == vo.cat ? 0xFFD640 : 0xB0B0B0, 1 | 4);
+        auto& L = almCats[vo.cat]; int pages = std::max(1, ((int)L.size() + 7) / 8);
+        int seen = 0; for (auto& e : L) seen += almSeen.count(e.name) ? 1 : 0;
+        for (int i = 0; i < 8; i++) {
+            int idx = vo.page * 8 + i; if (idx >= (int)L.size()) break;
+            int cx = 20 + (i % 4) * (CARD_W + 15), cy = 56 + (i / 4) * (CARD_H + 12);
+            gfx::image(vo.card, cx, cy, 1, 1, 0, 255, 0xFFFFFF, false);
+            const AlmEntry& e = L[idx]; bool known = almSeen.count(e.name) > 0;
+            if (const ImgInfo* ii = gfx::info(e.img)) {   // fit the picture into the card, keep its proportions
+                float sc = std::min(1.f, std::min((CARD_W - 20) / (float)ii->w, (CARD_H - 44) / (float)ii->h));
+                float px = cx + CARD_W / 2.f - (ii->w * sc) / 2 + ii->hx * sc, py = cy + 8 + (CARD_H - 44) / 2.f - (ii->h * sc) / 2 + ii->hy * sc;
+                gfx::image(e.img, px, py, sc, sc, 0, known ? 255 : 230, known ? 0xFFFFFF : 0x000000, false);
+            }
+            outlinedText(uiFont(18, true), known ? e.name : "???", cx, cy + CARD_H - 34, CARD_W, 30, 0xFFFFFF, 1 | 4);
+        }
+        char foot[96]; snprintf(foot, sizeof foot, "%d / %d seen     page %d / %d", seen, (int)L.size(), vo.page + 1, pages);
+        outlinedText(uiFont(18, false), "◀ L", 10, H - 44, 150, 40, 0xFFFFFF, 4);
+        outlinedText(uiFont(18, false), foot, 0, H - 44, W, 40, 0xFFFFFF, 1 | 4);
+        outlinedText(uiFont(18, false), "R ▶", W - 160, H - 44, 150, 40, 0xFFFFFF, 2 | 4);
+        gfx::text(uiFont(14, false), "↑↓ category   ◀▶ page   ○ back", 0, H - 18, W, 18, 0x9A9A9A, 1 | 4, 255);
+        return;
+    }
+    outlinedText(uiFont(30, true), "VITA OPTIONS", 0, 14, W, 44, 0xFFFFFF, 1 | 4);
+    auto items = voItems();
+    for (int k = 0; k < (int)items.size(); k++) {
+        int y = voY(rh, k);
+        gfx::image(k == vo.sel ? vo.btnSel : vo.btn, W / 2 - VB_W / 2, y - VB_H / 2, 1, 1, 0, 255, 0xFFFFFF, false);
+        std::string label = items[k].first;
+        if (items[k].second) label += *items[k].second ? ":  ON" : ":  OFF";
+        outlinedText(uiFont(22, true), label, W / 2 - VB_W / 2, y - VB_H / 2, VB_W, VB_H, 0xFFFFFF, 1 | 4);
+    }
+    gfx::text(uiFont(14, false), "✕ change   ○ back", 0, H - 22, W, 20, 0x9A9A9A, 1 | 4, 255);
+}
+
 static bool pauseMenu(Run* rh) {
     using namespace plat;
+    if (vo.open) return vitaMenu(rh);
     auto pr = [&](bool PadState::*b) { return pad_.*b && !(prevPad.*b); };
     if (pz.waitRelease) { if (anyPadHeld(pad_)) return true; pz.waitRelease = false; return false; }
     if (!pausable(rh) || bm.open || ex.open) { if (pz.on) pauseClose(); return false; }
@@ -1523,10 +1794,7 @@ static bool pauseMenu(Run* rh) {
     if (pr(&PadState::circle) || pr(&PadState::start)) pick = 0;
     if (pick == 0) pauseClose();
     else if (pick == n - 1) { pauseClose(); rh->nextFrame = gWorld ? 2 : 1; }   // back to the title screen (progress is kept, like quitting the app)
-    else if (pick == 1) {   // PC animations on / off: switch the pictures, restart each object's current animation cleanly
-        optPcAnim ^= 1; setPcAnims(optPcAnim); saveBindings();
-        for (Obj* o : rh->objects) { o->raAnimDirOffset = nullptr; o->raAnimFrame = 0; rh->updateAnim(o, false); }
-    }
+    else if (pick == 1) vitaOptionsOpen(rh, true);   // FNaF World: Vita Options over the pause menu
     return true;
 }
 static void drawPause(Run* rh) {
@@ -1689,6 +1957,7 @@ void Run::draw() {
         gfx::text(uiFont(14, false), (std::string("V ") + PORT_VERSION).c_str(), app->w - 310, 26, 300, 20, 0xDDDDDD, 2, 230);
     }
     drawPause(this);
+    drawVitaUI(this);
 }
 
 // ------------------------------------------------------------ PC animations (FNaF World, data tool --pc)
@@ -1811,7 +2080,7 @@ int main(int argc, char** argv) {
         bool shot = false; std::string shotName;
         if (scr) { plat::prevPad = plat::pad_; plat::scriptStep(simTime, shot, shotName); if (plat::scriptGoto >= 0) { rh->nextFrame = plat::scriptGoto; plat::scriptGoto = -1; }
             if (!plat::scriptCset.empty()) { rh->setCounters(plat::scriptCset); plat::scriptCset.clear(); } }
-        if (pauseMenu(rh)) {   // paused: draw the frozen game and the menu, nothing steps
+        if (vitaMenu(rh) || pauseMenu(rh)) {   // paused: draw the frozen game and the menu, nothing steps
             plat::blockInput();
             if (rh->nextFrame < 0) {
                 gfx::pump(12u << 20); rh->draw(); gfx::end();
@@ -1827,13 +2096,13 @@ int main(int argc, char** argv) {
         // logic frames without drawing them (at most 2 extra), so the game keeps its real speed instead of slow motion.
         int steps = 1;
         static int64_t lag = 0;
-        if (gWorld && !headless) {
+        if (gWorld && !headless && plat::optSkip) {
             lag += dt - frameMs;
             if (lag < 0) lag = 0;
             while (lag >= frameMs && steps < 3) { steps++; lag -= frameMs; }
             if (lag > frameMs * 3) lag = 0;
             dt = frameMs;
-        }
+        } else if (gWorld && !headless) { lag = 0; dt = frameMs; }
         if (ENVC("FNAF_FORCESKIP") && gWorld) steps = atoi(ENVC("FNAF_FORCESKIP"));   // test: pretend the frame took longer
         uint64_t pf0 = SDL_GetPerformanceCounter();
         for (int st = 0; st < steps; st++) {

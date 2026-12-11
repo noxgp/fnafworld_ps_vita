@@ -9,6 +9,7 @@ bool init(int appW, int appH, int screenW, int screenH);
 void shutdown();
 void worldMemory();
 const ImgInfo* info(int handle);
+int makeImage(int w, int h, const uint8_t* rgba);   // a picture made by the port, drawn like any other
 void begin(int bgColor);
 void end();
 // draw image with hotspot at (x,y) frame coordinates
@@ -51,7 +52,7 @@ bool soundPlaying(int sound);
 }
 
 namespace plat {
-extern int optCamMap, optStick, optMenuSnd, optCredit, optLoadIcon, optCRT, optPcAnim;   // Extra Options
+extern int optCamMap, optStick, optMenuSnd, optCredit, optLoadIcon, optCRT, optPcAnim, optAuto, optSkip;   // Extra Options
 struct Touch { int id; float x, y; bool down; };
 void pollInput();
 bool quitRequested();
