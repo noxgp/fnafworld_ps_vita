@@ -12,7 +12,7 @@ This is not an emulator. It is a Clickteam Fusion runtime written from scratch i
 - 60 fps, stretched to the full Vita screen
 - **Extra animations from the PC version** (optional): enemies, your party, challengers and shopkeepers move like on PC. Can be switched on or off in the pause menu.
 - **Pause menu** (START)
-- **Vita Options** (port-only, on the NEW GAME / CONTINUE screen and in the pause menu): PC animations, auto battle, fast battles, enemy HP bars, frame skip, loading icon, port credit
+- **Vita Options** *(coming in v2.0; the button is already there)* (port-only, on the NEW GAME / CONTINUE screen and in the pause menu): PC animations, auto battle, fast battles, enemy HP bars, frame skip, loading icon, port credit
 - **Fazpedia**: every enemy, boss and challenger, filled in as you meet them, with moves, HP, how often you met and beat each one and where
 - **Statistics** and **12 trophies**
 - **Auto battle**: your party attacks on its own
