@@ -661,6 +661,10 @@ Value Run::evalToken() {
                 return Value(atoi(s.c_str()));
             }
             case 22: { Value v = nextParam(); return Value((int)v.getString().size()); }
+            case 19: { std::string a = nextParam().getString(); int n = nextParam().getInt(); return Value(a.substr(0, (size_t)std::max(0, std::min(n, (int)a.size())))); }   // LEFT$
+            case 20: { std::string a = nextParam().getString(); int n = std::max(0, std::min(nextParam().getInt(), (int)a.size())); return Value(a.substr(a.size() - n)); }   // RIGHT$
+            case 21: { std::string a = nextParam().getString(); int st = nextParam().getInt(), n = nextParam().getInt();   // MID$
+                       if (st < 0) st = 0; if (st >= (int)a.size() || n <= 0) return Value(std::string()); return Value(a.substr(st, n)); }
             case 40: case 41: {  // MIN / MAX
                 Value a = nextParam(); Value b = nextParam();
                 bool mx = hi == 41;
