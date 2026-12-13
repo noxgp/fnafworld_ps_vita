@@ -8,6 +8,9 @@ CC       = $(PREFIX)-gcc
 CXX      = $(PREFIX)-g++
 SRC = src/ccn.cpp src/run.cpp src/run_ev.cpp src/ext.cpp src/plat_sdl.cpp
 FLAGS = -Wl,-q -O2 -g -ffast-math -mfpu=neon -mcpu=cortex-a9 -Isrc -Ithird/stb -I$(VITASDK)/arm-vita-eabi/include
+ifeq ($(LOCKED),1)
+FLAGS += -DVITA_OPTIONS_LOCKED
+endif
 CXXFLAGS = $(FLAGS) -std=gnu++17 -Wno-narrowing -fno-strict-aliasing
 LIBS = -lSDL2 -lSceGxm_stub -lSceDisplay_stub -lSceCtrl_stub -lSceAudio_stub -lSceAudioIn_stub -lSceSysmodule_stub \
        -lSceCommonDialog_stub -lSceAppMgr_stub -lSceTouch_stub -lSceHid_stub -lSceMotion_stub -lScePower_stub \

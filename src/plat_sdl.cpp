@@ -759,7 +759,11 @@ int bindPreset = 0;               // 0 classic, 1 custom
 int bindCustom[A_COUNT];
 // Extra Options (things the Android release doesn't have): camera arrows follow the map (1) or cycle (0),
 // right-stick cursor, menu blips, title-screen credit, loading icon
+#ifdef VITA_OPTIONS_LOCKED
+int optCamMap = 1, optStick = 1, optMenuSnd = 1, optCredit = 1, optLoadIcon = 1, optCRT = 0, optPcAnim = 1, optAuto = 0, optSkip = 1, optFast = 0, optHpBar = 0;
+#else
 int optCamMap = 1, optStick = 1, optMenuSnd = 1, optCredit = 1, optLoadIcon = 1, optCRT = 0, optPcAnim = 1, optAuto = 0, optSkip = 1, optFast = 0, optHpBar = 1;
+#endif
 static bool physBtn(const PadState& p, int b) {
     switch (b) { case 0: return p.cross; case 1: return p.circle; case 2: return p.square; case 3: return p.triangle;
                  case 4: return p.l1; case 5: return p.r1; case 6: return p.select; default: return false; }
@@ -782,6 +786,9 @@ void loadBindings() {
     if (n >= 9) optSkip = !!e[8];
     if (n >= 10) optFast = !!e[9];
     if (n >= 11) optHpBar = !!e[10];
+#ifdef VITA_OPTIONS_LOCKED
+    optAuto = 0; optFast = 0; optHpBar = 0; optPcAnim = 1; optSkip = 1; optLoadIcon = 1; optCredit = 1;
+#endif
     fclose(f);
 }
 void saveBindings() {
@@ -1527,7 +1534,7 @@ static int pzY(Run* rh, int k, int n) {   // centre line of item k, in game pixe
     const float sy = rh->app->h / 768.f;
     return n <= 2 ? (int)((380 + k * 100) * sy) : (int)((350 + k * 90) * sy);
 }
-// ------------------------------------------------------------ FNaF World: Vita Options + Almanac
+// ------------------------------------------------------------ FNaF World: Vita Options + Fazpedia
 // Port-only features (not in the PC or Android versions). Opened from the NEW GAME / CONTINUE screen
 // (button under CONTINUE, or △) and from the pause menu. Buttons are drawn by the port in the style of the
 // game's purple menu buttons.
@@ -1730,7 +1737,9 @@ static void trophyCheck() {
     bool cond[NTROPHY] = {w >= 1, w >= 50, w >= 250, seenE >= 10, allE > 0 && seenE >= allE, beatB >= 1, allB > 0 && beatB >= allB,
                           seenC >= 5, tk >= 1000, tk >= 10000, stats["fled"] >= 10, stats["seconds"] >= 5 * 3600};
     for (int i = 0; i < NTROPHY; i++) if (cond[i] && trophiesGot.insert(TROPHIES[i].id).second) {
+#ifndef VITA_OPTIONS_LOCKED
         toastText = std::string("TROPHY: ") + TROPHIES[i].title; toastUntil = SDL_GetTicks64() + 3500;
+#endif
         vitaDataSave();
     }
 }
@@ -1778,7 +1787,7 @@ static std::string fmtTime(long long s) { char b[32]; snprintf(b, sizeof b, "%ll
 
 static std::vector<std::pair<std::string, int*>> voItems() {
     return {{"PC ANIMATIONS", &plat::optPcAnim}, {"AUTO BATTLE", &plat::optAuto}, {"FAST BATTLES", &plat::optFast}, {"ENEMY HP BARS", &plat::optHpBar}, {"FRAME SKIP", &plat::optSkip},
-            {"LOADING ICON", &plat::optLoadIcon}, {"PORT CREDIT", &plat::optCredit}, {"ALMANAC", nullptr}, {"STATISTICS", nullptr}, {"TROPHIES", nullptr}, {"BACK", nullptr}};
+            {"LOADING ICON", &plat::optLoadIcon}, {"PORT CREDIT", &plat::optCredit}, {"FAZPEDIA", nullptr}, {"STATISTICS", nullptr}, {"TROPHIES", nullptr}, {"BACK", nullptr}};
 }
 static const int VL_H = 38;   // list buttons
 static int voY(Run* rh, int k) { return 68 + k * 38; }   // centre of item k (800x480 game pixels)
@@ -1806,6 +1815,19 @@ static bool voTitleButton(Run* rh, float& x, float& y) {
 static bool vitaMenu(Run* rh) {
     using namespace plat;
     if (!gWorld) return false;
+#ifdef VITA_OPTIONS_LOCKED
+    // release v1.x: Vita Options are shown but locked (they arrive in v2.0)
+    {
+        auto prl = [&](bool PadState::*b) { return pad_.*b && !(prevPad.*b); };
+        if (vo.open) { vo.open = false; if (!vo.fromPause) snd::pauseDevice(false); }
+        float bx, by;
+        if (!pz.on && voTitleButton(rh, bx, by)) {
+            bool hit = prl(&PadState::triangle) || (mouseClicked() && fabsf(mouseX() - bx) < VB_W / 2 && fabsf(mouseY() - by) < VB_H / 2);
+            if (hit) { toastText = "VITA OPTIONS - COMING IN V2.0"; toastUntil = SDL_GetTicks64() + 2500; return true; }
+        }
+        return false;
+    }
+#endif
     auto pr = [&](bool PadState::*b) { return pad_.*b && !(prevPad.*b); };
     if (!vo.open) {
         float bx, by;
@@ -1864,7 +1886,7 @@ static bool vitaMenu(Run* rh) {
     if (pick >= 0) {
         const std::string& it = items[pick].first;
         if (pick == n - 1) vitaOptionsClose();
-        else if (it == "ALMANAC") { vo.screen = 1; vo.page = 0; vo.cat = 0; vo.cur = 0; }
+        else if (it == "FAZPEDIA") { vo.screen = 1; vo.page = 0; vo.cat = 0; vo.cur = 0; }
         else if (it == "STATISTICS") { vo.screen = 2; vo.page = 0; }
         else if (it == "TROPHIES") { vo.screen = 3; vo.page = 0; trophyCheck(); }
         else if (int* v = items[pick].second) {
@@ -1906,7 +1928,12 @@ static void drawVitaUI(Run* rh) {
         if (!pz.on && voTitleButton(rh, bx, by)) {
             vitaImages();
             gfx::image(vo.btn, bx - VB_W / 2, by - VB_H / 2, 1, 1, 0, 255, 0xFFFFFF, false);
+            #ifdef VITA_OPTIONS_LOCKED
+            gfx::image(vo.btn, bx - VB_W / 2, by - VB_H / 2, 1, 1, 0, 255, 0x808080, false);
+            outlinedText(uiFont(19, true), "VITA OPTIONS (V2.0)", (int)bx - VB_W / 2, (int)by - VB_H / 2, VB_W, VB_H, 0xB0B0B0, 1 | 4);
+#else
             outlinedText(uiFont(26, true), "VITA OPTIONS", (int)bx - VB_W / 2, (int)by - VB_H / 2, VB_W, VB_H, 0xFFFFFF, 1 | 4);
+#endif
         }
         return;
     }
@@ -2035,7 +2062,11 @@ static bool pauseMenu(Run* rh) {
     if (pr(&PadState::circle) || pr(&PadState::start)) pick = 0;
     if (pick == 0) pauseClose();
     else if (pick == n - 1) { pauseClose(); rh->nextFrame = gWorld ? 2 : 1; }   // back to the title screen (progress is kept, like quitting the app)
+#ifdef VITA_OPTIONS_LOCKED
+    else if (pick == 1) { toastText = "VITA OPTIONS - COMING IN V2.0"; toastUntil = SDL_GetTicks64() + 2500; }
+#else
     else if (pick == 1) vitaOptionsOpen(rh, true);   // FNaF World: Vita Options over the pause menu
+#endif
     return true;
 }
 static void drawPause(Run* rh) {
