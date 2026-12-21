@@ -37,6 +37,20 @@ Everything else works with the touch screen, like on Android.
 
 You need a Vita with HENkaku/Ensō and VitaShell, and a PC with Python 3.8+.
 
+### Easy way (Windows / Mac)
+
+1. Download `FNaFWorld_Vita.vpk` from the [Releases](../../releases) page and put it in the `tools` folder, together with `build_data.py`, `ccn.py`, `imgdec.py`, `pcanim.py`, `customize_vpk.py` and the convert script (or download the ready-made DataTool zip from Releases).
+2. Copy into the same folder:
+   - your FNaF World Android APK
+   - optional: your PC FNaF World `.exe` (for the PC animations; just copy it, don't run it)
+   - optional: `icon.png` and `bg.png` (your own LiveArea icon and background)
+3. Run the convert script:
+   - **Windows:** double-click `convert.bat` (install Python from python.org first and tick *"Add python.exe to PATH"*)
+   - **Mac:** double-click `convert.command` (if macOS blocks it: right-click → Open → Open)
+4. Install `fnafworld_data/FNaFWorld_Vita_full.vpk` with VitaShell. Keep it for yourself: it contains the game's files.
+
+### Manual way
+
 1. **Get the APK.** Use the FNaF World Android APK from your own copy.
 2. **Build the game data on your PC.**
    ```
@@ -90,6 +104,8 @@ The Linux build also runs headless for automated tests: `FNAF_HEADLESS=1 FNAF_SC
 | `patches/` | SDL2 Vita renderer patch for RGBA4444 textures |
 | `tools/build_data.py` | APK (+ PC .exe) → Vita data: texture pack, OGG audio, PC animation table |
 | `tools/pcanim.py` | Reads the animation frames out of the PC version's .exe |
+| `tools/customize_vpk.py` | Puts your own icon and LiveArea background into the VPK |
+| `tools/convert.bat`, `tools/convert.command` | One-click data tool for Windows / Mac |
 | `tools/dev/` | Analysis scripts: `evdump.py` dumps a frame's events in readable form |
 
 ### Third-party code
