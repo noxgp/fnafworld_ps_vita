@@ -62,7 +62,7 @@ extern bool gWorld;
 // the on-screen d-pad of FNaF World's overworld: four arrow buttons (and any base picture under them)
 static bool isStickPart(Obj* o) {
     const std::string& n = o->def->name;
-    return n == "button up" || n == "button down" || n == "button left" || n == "button right" || n == "dpad" || n == "d-pad" || n == "joystick";
+    return n == "button up" || n == "button down" || n == "button left" || n == "button right" || n == "dir keypad" || n == "dpad" || n == "d-pad" || n == "joystick";
 }
 namespace gfx {
 static SDL_Window* win = nullptr;
@@ -2173,7 +2173,7 @@ void Run::draw() {
             if (o->ink & 0x1000) { uint32_t p = (uint32_t)o->inkParam; rgb = ((p & 0xFF) << 16) | (p & 0xFF00) | ((p >> 16) & 0xFF); if ((p & 0xFFFFFF) == 0) rgb = 0xFFFFFF; }   // FNaF World leaves the colour part 0: no tint
             switch (o->type) {
                 case 2: case 44:
-                    if (gWorld && plat::optHideStick && isStickPart(o)) break;   // hidden on-screen joystick: still touchable
+                    if (gWorld && (plat::optHideStick || ENVC("FNAF_HIDESTICK")) && isStickPart(o)) break;   // hidden on-screen joystick: still touchable
                     if (o->img >= 0) {
                         if (const ImgInfo* ii = gfx::info(o->img)) {   // skip pictures that are entirely off screen
                             float sx = fabsf(o->scaleX), sy = fabsf(o->scaleY);
