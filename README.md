@@ -6,89 +6,86 @@ This is not an emulator. It is a Clickteam Fusion runtime written from scratch i
 
 **This repository contains no game files.** You need your own legally obtained copy of the FNaF World Android APK (and, optionally, the PC version for its extra animations).
 
-## Features
+## Features (v1.0.0)
 
 - Full game: overworld, battles, chips, bytes, shops, party select, dungeons
 - 60 fps, stretched to the full Vita screen
-- **Extra animations from the PC version** (optional): enemies, your party, challengers and shopkeepers move like on PC. Can be switched on or off in the pause menu.
-- **Pause menu** (START)
-- **Vita Options** *(coming in v2.0; the button is already there)* (port-only, on the NEW GAME / CONTINUE screen and in the pause menu): PC animations, auto battle, fast battles, enemy HP bars, frame skip, loading icon, port credit
-  - **Fazpedia**: every enemy, boss and challenger, filled in as you meet them, with moves, HP, how often you met and beat each one and where
-  - **Statistics** and **12 trophies**
-- **Auto battle**: your party attacks on its own
+- **Extra animations from the PC version** (optional): enemies, your party, challengers and shopkeepers move like on PC
+- **Pause menu** (START): Resume, PC animations on/off, on-screen joystick on/off, Quit to title
 - Touch controls and physical buttons
-- Saves to `ux0:data/fnafworld/`
+- Your own LiveArea icon, background and start button (optional)
+- Saves to `ux0:data/fnafworld/` (kept when you reinstall)
+
+### Coming in v2.0: Vita Options
+
+The **VITA OPTIONS** button is already on the NEW GAME / CONTINUE screen and unlocks in v2.0:
+
+- **Auto battle**: your party attacks on its own
+- **Fast battles**: battles run at double speed
+- **Enemy HP bars** above every enemy
+- **Fazpedia**: every enemy, boss and challenger, filled in as you meet them, with moves, HP, how often you met and beat each one and where
+- **Statistics** and **12 trophies**
+- Frame skip, loading icon and port credit switches
 
 ## Controls
 
 | Button | Action |
 |---|---|
-| D-pad / left stick | Walk (presses the on-screen arrows) |
+| D-pad / left stick | Walk |
 | □ / △ / ○ | Attack 1 / 2 / 3 in battle |
 | L | Switch party in battle |
 | R (hold) | RUN in battle |
 | ✕ | Tap the middle of the screen (continue dialogue) |
-| START | Pause menu: Resume / PC animations on-off / on-screen joystick on-off / Quit to title |
-| △ | Vita Options (on the NEW GAME / CONTINUE screen) |
+| START | Pause menu |
 
-Everything else works with the touch screen, like on Android.
+Everything else works with the touch screen, like on Android. With the on-screen joystick hidden, touching that corner still walks.
 
 ## Installation
 
-You need a Vita with HENkaku/Ensō and VitaShell, and a PC with Python 3.8+.
+You need a Vita with HENkaku/Ensō and VitaShell, Python 3 on a computer (Windows, Mac or Linux) or on an Android phone (Termux), and **your own** FNaF World Android APK.
 
-### Easy way (Windows / Mac / Linux / Android)
+**Step-by-step guide for every system: [tools/TUTORIAL.md](tools/TUTORIAL.md).**
 
-Step-by-step guide for every system: **[tools/TUTORIAL.md](tools/TUTORIAL.md)**.
+In short:
 
-1. Download `FNaFWorld_Vita.vpk` from the [Releases](../../releases) page and put it in the `tools` folder, together with `build_data.py`, `ccn.py`, `imgdec.py`, `pcanim.py`, `customize_vpk.py` and the convert script (or download the ready-made DataTool zip from Releases).
-2. Copy into the same folder:
+1. From the [Releases](../../releases) page download **`FNaFWorld_Vita.vpk`** and **`FNaFWorld_Vita_v1.0.0_DataTool.zip`**.
+2. Unzip the DataTool and put into its folder:
+   - `FNaFWorld_Vita.vpk`
    - your FNaF World Android APK
    - optional: your PC FNaF World `.exe` (for the PC animations; just copy it, don't run it)
-   - optional: `icon.png` and `bg.png` (your own LiveArea icon and background)
+   - optional: `icon.png` and `bg.png` (your own LiveArea icon and background) and `startup.png` (the start button; made from `bg.png` if missing)
 3. Run the convert script:
    - **Windows:** double-click `convert.bat` (install Python from python.org first and tick *"Add python.exe to PATH"*)
    - **Mac:** double-click `convert.command` (if macOS blocks it: right-click → Open → Open)
    - **Linux / Android (Termux):** `sh convert.sh`
-4. Install `fnafworld_data/FNaFWorld_Vita_full.vpk` with VitaShell. Keep it for yourself: it contains the game's files.
+4. Copy `fnafworld_data/FNaFWorld_Vita_full.vpk` to the Vita and install it with VitaShell.
+
+`FNaFWorld_Vita_full.vpk` contains the game's files: keep it for yourself, don't share it.
 
 ### Manual way
 
-1. **Get the APK.** Use the FNaF World Android APK from your own copy.
-2. **Build the game data on your PC.**
-   ```
-   pip install numpy pillow soundfile miniaudio
-   python tools/build_data.py fnaf-world.apk
-   ```
-   With the PC version's extra animations (use your own copy of the PC game's .exe):
-   ```
-   python tools/build_data.py fnaf-world.apk --pc "FNaF World.exe"
-   ```
-   This creates `fnafworld_data/game/` and takes a minute or two.
-3. **Copy the data to the Vita.** Copy the `game` folder to `ux0:data/fnafworld/`, so you end up with `ux0:data/fnafworld/game/game.ccn`.
-4. **Install the VPK.** Install `FNaFWorld_Vita.vpk` from the [Releases](../../releases) page with VitaShell.
-
-If the game says *"Game data not found"*, check the folder path from step 3.
-
-**Optional: a single VPK.** If you'd rather install one file instead of copying a folder, run:
 ```
-python tools/build_data.py fnaf-world.apk --vpk FNaFWorld_Vita.vpk
+pip install numpy pillow soundfile miniaudio
+python tools/build_data.py fnaf-world.apk [--pc "FNaF World.exe"] [--vpk FNaFWorld_Vita.vpk]
+python tools/customize_vpk.py FNaFWorld_Vita.vpk icon.png bg.png [startup.png]   # optional, before --vpk
 ```
-This also writes `fnafworld_data/FNaFWorld_Vita_full.vpk` with the data inside. Keep it for yourself. Don't share it, because it contains the game's files.
+
+`build_data.py` writes `fnafworld_data/game/` (the game data) and, with `--vpk`, `fnafworld_data/FNaFWorld_Vita_full.vpk`. Instead of the full VPK you can also install `FNaFWorld_Vita.vpk` and copy the `game` folder to `ux0:data/fnafworld/`, so that `ux0:data/fnafworld/game/game.ccn` exists. If the game says *"Game data not found"*, check that path.
 
 ## Known limitations
 
 - **Fonts are substituted.** The game's own fonts aren't in the APK, so text uses DejaVu Sans.
-- **Content only in the PC version** (extra rooms, cutscenes and the PC-only endings) is not included; only animation frames are taken from the PC version.
-- The data with PC animations is larger (about 600 MB instead of 400 MB).
+- The game data is large (about 400 MB of pictures); the first time an area is entered takes a moment to load.
+- **PC-only scenes** (intro, the extra room, the second cinematic and the endings) are planned for a later version.
 
 ## Building from source
 
 The **Vita build** needs [VitaSDK](https://vitasdk.org) and SDL2 for Vita with `patches/sdl2-vita-rgba4444.patch` applied (adds RGBA4444 textures, which halve texture memory). The **PC build** is a Linux SDL2 build used for testing and debugging.
 
 ```
-make -f Makefile.vita        # build/fnafworld.vpk: engine + fonts, no game data
-make                         # ./fnafworld: Linux test build (FNAF_DATA=fnafworld_data/game/)
+make -f Makefile.vita LOCKED=1   # build/fnafworld.vpk: the v1.x release (Vita Options locked)
+make -f Makefile.vita            # same, with Vita Options unlocked (v2.0 features, for testing)
+make                             # ./fnafworld: Linux test build (FNAF_DATA=fnafworld_data/game/)
 ```
 
 `make -f Makefile.vita DATA=fnafworld_data/game` builds an all-in-one VPK for personal use.
@@ -107,8 +104,9 @@ The Linux build also runs headless for automated tests: `FNAF_HEADLESS=1 FNAF_SC
 | `patches/` | SDL2 Vita renderer patch for RGBA4444 textures |
 | `tools/build_data.py` | APK (+ PC .exe) → Vita data: texture pack, OGG audio, PC animation table |
 | `tools/pcanim.py` | Reads the animation frames out of the PC version's .exe |
-| `tools/customize_vpk.py` | Puts your own icon and LiveArea background into the VPK |
+| `tools/customize_vpk.py` | Puts your own icon, LiveArea background and start button into the VPK |
 | `tools/convert.bat`, `tools/convert.command`, `tools/convert.sh` | One-click data tool for Windows / Mac / Linux and Android |
+| `tools/TUTORIAL.md` | Step-by-step installation guide |
 | `tools/dev/` | Analysis scripts: `evdump.py` dumps a frame's events in readable form |
 
 ### Third-party code
@@ -122,5 +120,5 @@ The Linux build also runs headless for automated tests: `FNAF_HEADLESS=1 FNAF_SC
 
 ## Credits
 
-- Port by **Nox**.
+- Port by **Nox**. See [CHANGELOG.md](CHANGELOG.md) for what changed.
 - *FNaF World* © Scott Cawthon. This is a non-commercial fan project, not affiliated with or endorsed by Scott Cawthon or Clickteam. Please buy the game.

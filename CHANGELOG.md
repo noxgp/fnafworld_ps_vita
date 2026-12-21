@@ -1,0 +1,20 @@
+# Changelog
+
+## v1.0.0
+
+First release.
+
+- Full FNaF World (Android 1.0) on the PS Vita: overworld, battles, chips, bytes, shops, party select, dungeons
+- Optional extra animations from the PC version (enemies, party, challengers, shopkeepers), switchable in the pause menu
+- Pause menu (START): Resume, PC animations on/off, on-screen joystick on/off, Quit to title
+- Physical buttons: walk, three attacks, switch party, run, continue dialogue
+- Port credit on the title screen
+- Data tool for Windows, Mac, Linux and Android (Termux), with your own LiveArea icon, background and start button
+- VITA OPTIONS button visible on the NEW GAME / CONTINUE screen, unlocked in v2.0
+
+## v2.0 (planned)
+
+- Vita Options: auto battle, fast battles, enemy HP bars, frame skip, loading icon, port credit
+- Fazpedia: enemies, bosses and challengers with moves, HP and where you met them
+- Statistics and 12 trophies
+- PC-only scenes
