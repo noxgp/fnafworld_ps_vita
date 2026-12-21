@@ -59,6 +59,11 @@ static std::vector<uint8_t> readFile(const std::string& p) {
 
 // ------------------------------------------------------------ graphics
 extern bool gWorld;
+// the on-screen d-pad of FNaF World's overworld: four arrow buttons (and any base picture under them)
+static bool isStickPart(Obj* o) {
+    const std::string& n = o->def->name;
+    return n == "button up" || n == "button down" || n == "button left" || n == "button right" || n == "dpad" || n == "d-pad" || n == "joystick";
+}
 namespace gfx {
 static SDL_Window* win = nullptr;
 static SDL_Renderer* ren = nullptr;
@@ -760,9 +765,9 @@ int bindCustom[A_COUNT];
 // Extra Options (things the Android release doesn't have): camera arrows follow the map (1) or cycle (0),
 // right-stick cursor, menu blips, title-screen credit, loading icon
 #ifdef VITA_OPTIONS_LOCKED
-int optCamMap = 1, optStick = 1, optMenuSnd = 1, optCredit = 1, optLoadIcon = 1, optCRT = 0, optPcAnim = 1, optAuto = 0, optSkip = 1, optFast = 0, optHpBar = 0;
+int optCamMap = 1, optStick = 1, optMenuSnd = 1, optCredit = 1, optLoadIcon = 1, optCRT = 0, optPcAnim = 1, optAuto = 0, optSkip = 1, optFast = 0, optHpBar = 0, optHideStick = 0;
 #else
-int optCamMap = 1, optStick = 1, optMenuSnd = 1, optCredit = 1, optLoadIcon = 1, optCRT = 0, optPcAnim = 1, optAuto = 0, optSkip = 1, optFast = 0, optHpBar = 1;
+int optCamMap = 1, optStick = 1, optMenuSnd = 1, optCredit = 1, optLoadIcon = 1, optCRT = 0, optPcAnim = 1, optAuto = 0, optSkip = 1, optFast = 0, optHpBar = 1, optHideStick = 0;
 #endif
 static bool physBtn(const PadState& p, int b) {
     switch (b) { case 0: return p.cross; case 1: return p.circle; case 2: return p.square; case 3: return p.triangle;
@@ -777,8 +782,8 @@ void loadBindings() {
     FILE* f = fopen(bindFile().c_str(), "r"); if (!f) return;
     int p = 0; if (fscanf(f, "preset %d", &p) == 1) bindPreset = p ? 1 : 0;
     for (int i = 0; i < A_COUNT; i++) { int b; if (fscanf(f, " %d", &b) != 1) break; bindCustom[i] = (b >= -1 && b < 7) ? b : kClassic[i]; }
-    int e[11];
-    int n = fscanf(f, " extra %d %d %d %d %d %d %d %d %d %d %d", &e[0], &e[1], &e[2], &e[3], &e[4], &e[5], &e[6], &e[7], &e[8], &e[9], &e[10]);
+    int e[12];
+    int n = fscanf(f, " extra %d %d %d %d %d %d %d %d %d %d %d %d", &e[0], &e[1], &e[2], &e[3], &e[4], &e[5], &e[6], &e[7], &e[8], &e[9], &e[10], &e[11]);
     if (n >= 5) { optCamMap = !!e[0]; optStick = !!e[1]; optMenuSnd = !!e[2]; optCredit = !!e[3]; optLoadIcon = !!e[4]; }
     if (n >= 6) optCRT = !!e[5];
     if (n >= 7) optPcAnim = !!e[6];
@@ -786,6 +791,7 @@ void loadBindings() {
     if (n >= 9) optSkip = !!e[8];
     if (n >= 10) optFast = !!e[9];
     if (n >= 11) optHpBar = !!e[10];
+    if (n >= 12) optHideStick = !!e[11];
 #ifdef VITA_OPTIONS_LOCKED
     optAuto = 0; optFast = 0; optHpBar = 0; optSkip = 1; optLoadIcon = 1; optCredit = 1;
 #endif
@@ -795,7 +801,7 @@ void saveBindings() {
     FILE* f = fopen(bindFile().c_str(), "w"); if (!f) return;
     fprintf(f, "preset %d\n", bindPreset);
     for (int i = 0; i < A_COUNT; i++) fprintf(f, "%d ", bindCustom[i]);
-    fprintf(f, "\nextra %d %d %d %d %d %d %d %d %d %d %d\n", optCamMap, optStick, optMenuSnd, optCredit, optLoadIcon, optCRT, optPcAnim, optAuto, optSkip, optFast, optHpBar); fclose(f);
+    fprintf(f, "\nextra %d %d %d %d %d %d %d %d %d %d %d %d\n", optCamMap, optStick, optMenuSnd, optCredit, optLoadIcon, optCRT, optPcAnim, optAuto, optSkip, optFast, optHpBar, optHideStick); fclose(f);
 }
 static int AW = 1024, AH = 768;
 const std::vector<Touch>& touches() { return tch; }
@@ -1527,10 +1533,12 @@ bool havePcAnims(); void setPcAnims(bool on);
 static std::vector<std::string> pzItems() {
     std::vector<std::string> v = {"RESUME"};
 #ifdef VITA_OPTIONS_LOCKED
-    // v1.x: PC animations can be switched here; the rest of the Vita Options come in v2.0
+    // v1.x: two quick switches here; the full Vita Options come in v2.0
     if (gWorld && havePcAnims()) v.push_back(plat::optPcAnim ? "PC ANIMS  ON" : "PC ANIMS  OFF");
-#endif
+    if (gWorld) v.push_back(plat::optHideStick ? "JOYSTICK  OFF" : "JOYSTICK  ON");
+#else
     if (gWorld) v.push_back("VITA OPTIONS");
+#endif
     v.push_back(gWorld ? "QUIT TO TITLE" : "QUIT TO MENU");
     return v;
 }
@@ -2071,7 +2079,7 @@ static bool pauseMenu(Run* rh) {
         optPcAnim ^= 1; setPcAnims(optPcAnim); saveBindings();
         for (Obj* o : rh->objects) { o->raAnimDirOffset = nullptr; o->raAnimFrame = 0; rh->updateAnim(o, false); }
     }
-    else if (pick > 0) { toastText = "VITA OPTIONS - COMING IN V2.0"; toastUntil = SDL_GetTicks64() + 2500; }
+    else if (pick > 0 && items[pick].rfind("JOYSTICK", 0) == 0) { optHideStick ^= 1; saveBindings(); }
 #else
     else if (pick == 1) vitaOptionsOpen(rh, true);   // FNaF World: Vita Options over the pause menu
 #endif
@@ -2165,6 +2173,7 @@ void Run::draw() {
             if (o->ink & 0x1000) { uint32_t p = (uint32_t)o->inkParam; rgb = ((p & 0xFF) << 16) | (p & 0xFF00) | ((p >> 16) & 0xFF); if ((p & 0xFFFFFF) == 0) rgb = 0xFFFFFF; }   // FNaF World leaves the colour part 0: no tint
             switch (o->type) {
                 case 2: case 44:
+                    if (gWorld && plat::optHideStick && isStickPart(o)) break;   // hidden on-screen joystick: still touchable
                     if (o->img >= 0) {
                         if (const ImgInfo* ii = gfx::info(o->img)) {   // skip pictures that are entirely off screen
                             float sx = fabsf(o->scaleX), sy = fabsf(o->scaleY);
