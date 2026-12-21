@@ -10,6 +10,7 @@ fi
 APK=$(ls *.apk 2>/dev/null | head -1)
 EXE=$(ls *.exe 2>/dev/null | head -1)
 if [ -z "$APK" ]; then echo "No APK in this folder. Copy your FNaF World APK here."; read -n1 -p "Press any key..."; exit 1; fi
+[ -f FNaFWorld_Vita.vpk ] || { echo "FNaFWorld_Vita.vpk is missing: download it from the Releases page and put it here."; read -n1 -p "Press any key..."; exit 1; }
 echo "APK: $APK"; [ -n "$EXE" ] && echo "EXE: $EXE"; echo
 
 echo "[1/3] Installing Python packages..."

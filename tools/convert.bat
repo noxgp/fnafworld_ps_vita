@@ -27,6 +27,7 @@ goto args
 set APK=
 for %%f in (*.apk) do set "APK=%%f"
 if not defined APK goto noapk
+if not exist FNaFWorld_Vita.vpk goto novpk
 set EXE=
 for %%f in (*.exe) do set "EXE=%%f"
 echo APK: %APK%
@@ -64,6 +65,9 @@ echo DONE: fnafworld_data\FNaFWorld_Vita_full.vpk - install it with VitaShell (k
 goto end
 :nopython
 echo Python is not installed. Get it from python.org and tick "Add python.exe to PATH".
+goto end
+:novpk
+echo FNaFWorld_Vita.vpk is missing: download it from the Releases page and put it here.
 goto end
 :noapk
 echo No APK in this folder: %CD%

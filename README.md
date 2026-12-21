@@ -37,7 +37,9 @@ Everything else works with the touch screen, like on Android.
 
 You need a Vita with HENkaku/Ensō and VitaShell, and a PC with Python 3.8+.
 
-### Easy way (Windows / Mac)
+### Easy way (Windows / Mac / Linux / Android)
+
+Step-by-step guide for every system: **[tools/TUTORIAL.md](tools/TUTORIAL.md)**.
 
 1. Download `FNaFWorld_Vita.vpk` from the [Releases](../../releases) page and put it in the `tools` folder, together with `build_data.py`, `ccn.py`, `imgdec.py`, `pcanim.py`, `customize_vpk.py` and the convert script (or download the ready-made DataTool zip from Releases).
 2. Copy into the same folder:
@@ -47,6 +49,7 @@ You need a Vita with HENkaku/Ensō and VitaShell, and a PC with Python 3.8+.
 3. Run the convert script:
    - **Windows:** double-click `convert.bat` (install Python from python.org first and tick *"Add python.exe to PATH"*)
    - **Mac:** double-click `convert.command` (if macOS blocks it: right-click → Open → Open)
+   - **Linux / Android (Termux):** `sh convert.sh`
 4. Install `fnafworld_data/FNaFWorld_Vita_full.vpk` with VitaShell. Keep it for yourself: it contains the game's files.
 
 ### Manual way
@@ -105,7 +108,7 @@ The Linux build also runs headless for automated tests: `FNAF_HEADLESS=1 FNAF_SC
 | `tools/build_data.py` | APK (+ PC .exe) → Vita data: texture pack, OGG audio, PC animation table |
 | `tools/pcanim.py` | Reads the animation frames out of the PC version's .exe |
 | `tools/customize_vpk.py` | Puts your own icon and LiveArea background into the VPK |
-| `tools/convert.bat`, `tools/convert.command` | One-click data tool for Windows / Mac |
+| `tools/convert.bat`, `tools/convert.command`, `tools/convert.sh` | One-click data tool for Windows / Mac / Linux and Android |
 | `tools/dev/` | Analysis scripts: `evdump.py` dumps a frame's events in readable form |
 
 ### Third-party code
