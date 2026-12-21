@@ -42,7 +42,9 @@ set VPK=FNaFWorld_Vita.vpk
 if not exist icon.png goto noicon
 if not exist bg.png goto noicon
 echo [2/3] Adding your icon and background...
-%PY% customize_vpk.py FNaFWorld_Vita.vpk icon.png bg.png
+set START=
+if exist startup.png set START=startup.png
+%PY% customize_vpk.py FNaFWorld_Vita.vpk icon.png bg.png %START%
 if errorlevel 1 goto fail
 set VPK=FNaFWorld_Vita_custom.vpk
 goto build

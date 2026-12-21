@@ -4,7 +4,7 @@ You need:
 - a PS Vita with HENkaku/Ensō and **VitaShell**
 - **your own** FNaF World Android APK
 - optional: **your own** PC version `.exe` (adds the PC animations)
-- optional: `icon.png` and `bg.png` (your own LiveArea icon and background, any size)
+- optional: `icon.png` and `bg.png` (your own LiveArea icon and background, any size), and `startup.png` for the start button you tap in LiveArea (if you leave it out, it is made from `bg.png`)
 - from the [Releases](../../../releases) page: `FNaFWorld_Vita.vpk` and `FNaFWorld_Vita_DataTool.zip`
 
 In every case: unzip the DataTool, then put **FNaFWorld_Vita.vpk, the APK** (and the optional `.exe`, `icon.png`, `bg.png`) **into the `FNaFWorld_Vita_DataTool` folder**. Just copy the `.exe`, don't run it.

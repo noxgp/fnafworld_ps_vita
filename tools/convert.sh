@@ -25,7 +25,8 @@ fi
 VPK=FNaFWorld_Vita.vpk
 if [ -f icon.png ] && [ -f bg.png ]; then
   echo "[2/3] Adding your icon and background..."
-  $PY customize_vpk.py FNaFWorld_Vita.vpk icon.png bg.png || exit 1
+  START=""; [ -f startup.png ] && START=startup.png
+  $PY customize_vpk.py FNaFWorld_Vita.vpk icon.png bg.png $START || exit 1
   VPK=FNaFWorld_Vita_custom.vpk
 else
   echo "[2/3] No icon.png + bg.png, keeping the default icon."
