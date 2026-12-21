@@ -28,7 +28,7 @@ This is not an emulator. It is a Clickteam Fusion runtime written from scratch i
 | L | Switch party in battle |
 | R (hold) | RUN in battle |
 | ✕ | Tap the middle of the screen (continue dialogue) |
-| START | Pause menu: Resume / Vita Options / Quit to title |
+| START | Pause menu: Resume / PC animations on-off / Vita Options / Quit to title |
 | △ | Vita Options (on the NEW GAME / CONTINUE screen) |
 
 Everything else works with the touch screen, like on Android.

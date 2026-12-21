@@ -787,7 +787,7 @@ void loadBindings() {
     if (n >= 10) optFast = !!e[9];
     if (n >= 11) optHpBar = !!e[10];
 #ifdef VITA_OPTIONS_LOCKED
-    optAuto = 0; optFast = 0; optHpBar = 0; optPcAnim = 1; optSkip = 1; optLoadIcon = 1; optCredit = 1;
+    optAuto = 0; optFast = 0; optHpBar = 0; optSkip = 1; optLoadIcon = 1; optCredit = 1;
 #endif
     fclose(f);
 }
@@ -1526,6 +1526,10 @@ bool havePcAnims(); void setPcAnims(bool on);
 // items: RESUME, [PC ANIMS ON/OFF (FNaF World with pcanim.map)], QUIT
 static std::vector<std::string> pzItems() {
     std::vector<std::string> v = {"RESUME"};
+#ifdef VITA_OPTIONS_LOCKED
+    // v1.x: PC animations can be switched here; the rest of the Vita Options come in v2.0
+    if (gWorld && havePcAnims()) v.push_back(plat::optPcAnim ? "PC ANIMS  ON" : "PC ANIMS  OFF");
+#endif
     if (gWorld) v.push_back("VITA OPTIONS");
     v.push_back(gWorld ? "QUIT TO TITLE" : "QUIT TO MENU");
     return v;
@@ -2063,7 +2067,11 @@ static bool pauseMenu(Run* rh) {
     if (pick == 0) pauseClose();
     else if (pick == n - 1) { pauseClose(); rh->nextFrame = gWorld ? 2 : 1; }   // back to the title screen (progress is kept, like quitting the app)
 #ifdef VITA_OPTIONS_LOCKED
-    else if (pick == 1) { toastText = "VITA OPTIONS - COMING IN V2.0"; toastUntil = SDL_GetTicks64() + 2500; }
+    else if (pick > 0 && items[pick].rfind("PC ANIMS", 0) == 0) {   // switch the pictures, restart each object's current animation cleanly
+        optPcAnim ^= 1; setPcAnims(optPcAnim); saveBindings();
+        for (Obj* o : rh->objects) { o->raAnimDirOffset = nullptr; o->raAnimFrame = 0; rh->updateAnim(o, false); }
+    }
+    else if (pick > 0) { toastText = "VITA OPTIONS - COMING IN V2.0"; toastUntil = SDL_GetTicks64() + 2500; }
 #else
     else if (pick == 1) vitaOptionsOpen(rh, true);   // FNaF World: Vita Options over the pause menu
 #endif
