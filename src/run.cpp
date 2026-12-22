@@ -448,7 +448,9 @@ void Run::setCounters(const std::string& all) {
         while (p0 <= all.size()) {
             size_t c = all.find(',', p0); a = all.substr(p0, c == std::string::npos ? std::string::npos : c - p0); p0 = c == std::string::npos ? all.size() + 1 : c + 1;
             size_t eq = a.find('=');
-            if (eq != std::string::npos) for (Obj* o : objects) if (o->type == 7 && o->def->name == a.substr(0, eq)) o->cval = Value(atoi(a.c_str() + eq + 1));
+            if (eq != std::string::npos) { std::string nm = a.substr(0, eq); size_t dot = nm.rfind('.'); int val = atoi(a.c_str() + eq + 1);
+                if (dot != std::string::npos) { int vi = atoi(nm.c_str() + dot + 1); nm.resize(dot); for (Obj* o : objects) if (o->def->name == nm && vi < (int)o->values.size()) o->values[vi] = Value(val); else if (o->def->name == nm) { o->values.resize(vi + 1, Value(0)); o->values[vi] = Value(val); } }
+                else for (Obj* o : objects) if (o->type == 7 && o->def->name == nm) o->cval = Value(val); }
         }
     }
 }

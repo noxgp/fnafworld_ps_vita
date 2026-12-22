@@ -294,7 +294,13 @@ bool Run::evalCond(Evt& c, bool first) {
                 return R(compareInts(n, evalInt(c.p[1]), c.p[1].exp.cmp));
             }
             if (c.p.size() < 2) {   // FNaF World uses some of these codes with their standard Fusion meaning
-                if (hi == -14 && c.p.size() == 1) { Evt c2 = c; c2.code = (code & 0xFFFF) | (-4 << 16); return evalCond(c2, first); }   // collision = overlap
+                if (hi == -14 && c.p.size() == 1) {   // collision = overlap
+                    Evt c2 = c; c2.code = (code & 0xFFFF) | (-4 << 16);
+                    bool r = evalCond(c2, first);
+                    if (!r || neg || !gWorld) return r;
+                    // a collision fires once, when the two first touch, not on every tick they overlap (pizza wheel)
+                    return filter(oi, false, [&](Obj* o) { int& last = o->hitStamp[&c]; bool fresh = last == 0 || last < loopCount - 1; last = loopCount; return fresh; });
+                }
                 if (hi == -13) { Evt c2 = c; c2.code = (code & 0xFFFF) | (-23 << 16); return evalCond(c2, first); }                     // hits a backdrop
                 if (hi == -12) return filter(oi, neg, [&](Obj* o) { int x1, y1, x2, y2; bbox(o, x1, y1, x2, y2); return x2 < 0 || y2 < 0 || x1 > (fr ? fr->w : app->w) || y1 > (fr ? fr->h : app->h); });
                 if (hi == -15 && c.p.size() == 1) return filter(oi, neg, [&](Obj* o) { return compareInts(o->rcSpeed, evalInt(c.p[0]), c.p[0].exp.cmp); });

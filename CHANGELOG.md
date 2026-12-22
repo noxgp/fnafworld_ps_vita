@@ -10,6 +10,7 @@
 - Jump with ✕ in Rainbow Adventure and Freddy in Space; a short press gives a short jump
 - DeeDee's fishing works with buttons (left / right, ✕ drops)
 - Joystick OFF also hides the JUMP button
+- Pizza Wheel (and other contact attacks) hit once per contact instead of every frame: correct damage, far fewer effects on screen
 
 ## v1.0.0
 

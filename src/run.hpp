@@ -63,6 +63,7 @@ struct Obj {
     uint32_t flags = 0;
     // counter
     Value cval;
+    std::map<const void*, int> hitStamp;   // collision conditions: last tick this object was touching
     int cmin = 0, cmax = 0;
     // text / string
     int textCur = 0;
