@@ -17,6 +17,7 @@ fnaf3_data/
 fnafworld_data/
 *.exe
 pcanim.*
+!tools/pcanim.py
 game/
 s[0-9][0-9][0-9][0-9].ogg
 s[0-9][0-9][0-9][0-9].wav
