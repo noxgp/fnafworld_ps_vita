@@ -7,6 +7,9 @@
 - Running from a battle no longer counts as a win (no victory theme, no unlock)
 - Jingles and clicks are no longer cut off when the world music changes
 - Loading a save from the menu starts you in world 1
+- Jump with ✕ in Rainbow Adventure and Freddy in Space; a short press gives a short jump
+- DeeDee's fishing works with buttons (left / right, ✕ drops)
+- Joystick OFF also hides the JUMP button
 
 ## v1.0.0
 

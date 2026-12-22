@@ -62,7 +62,7 @@ extern bool gWorld;
 // the on-screen d-pad of FNaF World's overworld: four arrow buttons (and any base picture under them)
 static bool isStickPart(Obj* o) {
     const std::string& n = o->def->name;
-    return n == "button up" || n == "button down" || n == "button left" || n == "button right" || n == "dir keypad" || n == "dpad" || n == "d-pad" || n == "joystick";
+    return n == "button up" || n == "button down" || n == "button left" || n == "button right" || n == "dir keypad" || n == "dir keypad 2" || n == "dpad" || n == "d-pad" || n == "joystick";
 }
 namespace gfx {
 static SDL_Window* win = nullptr;
@@ -1082,6 +1082,27 @@ static void worldControls(Run* rh) {
         if (pick < (int)v.size()) tapObj(rh, v[pick]);
     }
     if (pressed(&PadState::l1)) tapObj(rh, findObj(rh, "switch parties", true));
+    // DeeDee's fishing: 18 = the menu (cross plays, circle leaves), 19 = fishing (left / right move, cross drops)
+    if (rh->frameIndex == 18) {
+        if (pressed(&PadState::cross)) tapObj(rh, findObj(rh, "item box", true));
+        if (pressed(&PadState::circle)) tapObj(rh, findObj(rh, "Active 2", true));
+        return;
+    }
+    if (rh->frameIndex == 19) {
+        gPadArrows = (pad_.left ? 32 : 0) | (pad_.right ? 64 : 0);
+        if (pressed(&PadState::cross)) tapObj(rh, findObj(rh, "Active 4", true));
+        return;
+    }
+    // platform minigames (In Space, Rainbow Adventure): cross is the jump button; a short press is a short jump
+    if (rh->frameIndex == 35 || rh->frameIndex == 41) {
+        Obj* jb = findObj(rh, "dir keypad 2", false); float jx = 0, jy = 0;
+        bool held = pad_.cross && jb && objScreenCenter(rh, jb, jx, jy);
+        holdAt(-17, jx, jy, held);
+        if (!pad_.cross && prevPad.cross && counterOf(rh, "spring 2") == 0)
+            if (Obj* up = findObj(rh, "going up", false)) if (up->cval.getInt() > 18) up->cval = Value(18);
+        return;
+    }
+    holdAt(-17, 0, 0, false);
     if (pressed(&PadState::cross)) { if (!tapObj(rh, findObj(rh, "next", true))) tapAt(-12, rh->app->w / 2.f, rh->app->h / 2.f); }
 }
 

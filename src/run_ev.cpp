@@ -6,7 +6,8 @@ namespace plat { int gPadArrows = 0; }
 // D-pad / stick in FNaF World's map: the arrow counts as "held" without moving the finger, so two can be held (diagonals)
 static bool padArrow(const std::string& n) {
     const int m = plat::gPadArrows;
-    return ((m & 1) && n == "button up") || ((m & 2) && n == "button down") || ((m & 4) && n == "button left") || ((m & 8) && n == "button right") || ((m & 16) && n == "map button");
+    return ((m & 1) && n == "button up") || ((m & 2) && n == "button down") || ((m & 4) && n == "button left") || ((m & 8) && n == "button right") || ((m & 16) && n == "map button") ||
+        ((m & 32) && n == "Active 6") || ((m & 64) && n == "Active 5");
 }
 #define CODE(lo, hi) ((int)(((uint32_t)(uint16_t)(short)(hi) << 16) | (uint16_t)(short)(lo)))
 

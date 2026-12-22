@@ -35,7 +35,7 @@ The **VITA OPTIONS** button is already on the NEW GAME / CONTINUE screen and unl
 | □ / △ / ○ | Attack 1 / 2 / 3 in battle |
 | L | Switch party in battle |
 | R (hold) | RUN in battle |
-| ✕ | Tap the middle of the screen (continue dialogue) |
+| ✕ | Continue dialogue; jump in platform minigames (hold for a higher jump); drop the line when fishing |
 | SELECT | Open / close the map |
 | START | Pause menu |
 
