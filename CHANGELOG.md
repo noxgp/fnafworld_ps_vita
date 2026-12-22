@@ -11,6 +11,7 @@
 - DeeDee's fishing works with buttons (left / right, ✕ drops)
 - Joystick OFF also hides the JUMP button
 - Pizza Wheel (and other contact attacks) hit once per contact instead of every frame: correct damage, far fewer effects on screen
+- Data tool with the PC .exe: full-length music (shop, dungeons, victory and more) instead of the short Android cuts
 
 ## v1.0.0
 

@@ -153,6 +153,41 @@ def build_pak(d, img_pos, kyso, out, extra=()):
     return len(entries), off
 
 
+def pc_music(exe_path, snd_dir):
+    """The Android data cuts much of the music down to a few seconds (the shop theme is under 5 s): use the PC
+    version's full tracks. Android sound s0125 is PC sound 126."""
+    import io
+    import pcanim
+    import soundfile as sf
+
+    def seconds(src):
+        i = sf.info(src)
+        return i.frames / i.samplerate
+
+    n = 0
+    for h, data in pcanim.Exe(exe_path).sounds().items():
+        dst = os.path.join(snd_dir, 's%04d.ogg' % (h - 1))
+        ext = {b'RIFF': '.wav', b'OggS': '.ogg'}.get(data[:4])
+        if data[:3] == b'ID3' or (len(data) > 1 and data[0] == 0xFF and data[1] & 0xE0 == 0xE0):
+            ext = '.mp3'
+        if ext is None or not os.path.exists(dst):
+            continue
+        try:
+            old, new = seconds(dst), seconds(io.BytesIO(data))
+        except Exception:
+            continue
+        # long tracks only: short effects stay as they are in the Android version
+        if new < 40 or old < 2.5 or new < old * 1.15:
+            continue
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, 'pc' + ext)
+            with open(src, 'wb') as f:
+                f.write(data)
+            to_ogg(src, dst)
+        n += 1
+    return n
+
+
 def pc_anims(exe_path, first):
     """Pictures and animation table from the PC .exe. Pictures get handles from `first` up.
     pcanim.map: "FWPM", u16 version 1, u16 objects; per object: u8 name length, name (UTF-8),
@@ -250,6 +285,8 @@ def main():
             dst = os.path.join(game, 'snd', base + '.ogg')
             to_ogg(src, dst)
     print('  %d sounds' % len(names))
+    if args.pc:
+        print('  %d music tracks taken in full length from the PC version' % pc_music(args.pc, os.path.join(game, 'snd')))
 
     if args.vpk:
         full = os.path.join(args.out, 'FNaFWorld_Vita_full.vpk')

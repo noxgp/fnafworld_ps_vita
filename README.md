@@ -53,7 +53,7 @@ In short:
 2. Unzip the DataTool and put into its folder:
    - `FNaFWorld_Vita.vpk`
    - your FNaF World Android APK
-   - optional: your PC FNaF World `.exe` (for the PC animations; just copy it, don't run it)
+   - optional: your PC FNaF World `.exe` (for the PC animations and full-length music; just copy it, don't run it)
    - optional: `icon.png` and `bg.png` (your own LiveArea icon and background) and `startup.png` (the start button; made from `bg.png` if missing)
 3. Run the convert script:
    - **Windows:** double-click `convert.bat` (install Python from python.org first and tick *"Add python.exe to PATH"*)
