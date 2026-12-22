@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.0.1 (not released yet)
+
+- Walk diagonally
+- SELECT opens and closes the map
+- Running from a battle no longer counts as a win (no victory theme, no unlock)
+- Jingles and clicks are no longer cut off when the world music changes
+- Loading a save from the menu starts you in world 1
+
 ## v1.0.0
 
 First release.

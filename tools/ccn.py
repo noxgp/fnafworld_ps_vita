@@ -133,10 +133,15 @@ def read_events(r, end):
             r.s32(); n=r.s32()
             for _ in range(n):
                 gs=r.p; gsz=r.s16()
-                g={'nc':r.u8(),'na':r.u8(),'fl':r.u16(),'line':r.s16(),'inh':r.s32(),'inhc':r.s32()}
+                g={'nc':r.u8(),'na':r.u8(),'fl':r.u16(),'line':r.s16(),'inh':r.s32()}
+                # 16-byte group header (FNaF 3 build) or 14-byte (FNaF World build 287)
+                gend=gs+abs(gsz)
+                e16=struct.unpack_from('<h',r.d,r.p+4)[0]; e14=struct.unpack_from('<h',r.d,r.p+2)[0]
+                ok16=e16>=14 and r.p+4+e16<=gend; ok14=e14>=14 and r.p+2+e14<=gend
+                g['inhc']=r.s32() if (g['nc']+g['na']==0 or ok16 or not ok14) else r.s16()
                 g['conds']=[read_event(r,True) for _ in range(g['nc'])]
                 g['acts']=[read_event(r,False) for _ in range(g['na'])]
-                r.p=gs-gsz
+                r.p=gs+abs(gsz)
                 groups.append(g)
         elif tag==b'<<ER':
             break

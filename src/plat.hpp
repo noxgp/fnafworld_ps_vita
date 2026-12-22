@@ -40,6 +40,7 @@ void play(int sound, int channel, int loops, int volume);   // channel -1 = any,
 void stopSound(int sound);
 void stopChannel(int ch);
 void stopAll();
+void stopLoops();
 void setChannelVolume(int ch, int vol);
 void setMainVolume(int vol);
 bool channelPlaying(int ch);
@@ -69,3 +70,5 @@ std::vector<int>& endedTouches();
 extern std::map<int, std::pair<float, float>> lastPos;
 void vibrate(int ms);
 }
+
+namespace plat { extern int gPadArrows; }

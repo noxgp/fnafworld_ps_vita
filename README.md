@@ -36,6 +36,7 @@ The **VITA OPTIONS** button is already on the NEW GAME / CONTINUE screen and unl
 | L | Switch party in battle |
 | R (hold) | RUN in battle |
 | ✕ | Tap the middle of the screen (continue dialogue) |
+| SELECT | Open / close the map |
 | START | Pause menu |
 
 Everything else works with the touch screen, like on Android. With the on-screen joystick hidden, touching that corner still walks.

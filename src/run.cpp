@@ -261,6 +261,9 @@ static bool isTriggerCode(int code) {
     return false;
 }
 
+#ifndef CODE
+#define CODE(lo, hi) ((int)(((uint32_t)(uint16_t)(short)(hi) << 16) | (uint16_t)(short)(lo)))
+#endif
 void Run::startFrame(int index) {
     LOG("== start frame %d\n", index);
     frameIndex = index;
@@ -286,6 +289,35 @@ void Run::startFrame(int index) {
     auto& G = fr->groups;
     int n = (int)G.size();
     groupOwner.assign(n, -1);
+    static bool fromMenu = false;
+    if (gWorld && (index == 2 || index == 3)) fromMenu = true;
+    if (gWorld && index == 5 && fromMenu) {
+        // coming from the title / file screen: start in world 1, don't restore the saved position
+        // (leaving a shop or a minigame still returns to where you were)
+        fromMenu = false;
+        for (auto& g : G) {
+            bool x = false, area = false;
+            for (auto& a : g.a) for (auto& pr : a.p) for (auto& t : pr.exp.toks) { if (t.s == "x") x = true; if (t.s == "area") area = true; }
+            if (x && area) { g.a.clear(); LOG("world 1 start patch: ok\n"); break; }
+        }
+    }
+    if (gWorld && index == 5) {
+        // RUN leaves "victory stage" at 1 with no enemies left, which the game reads as a win
+        // (victory theme on the map, the character you ran from gets unlocked): clear it when running away
+        const Evt* set = nullptr; int stage = -1;
+        for (auto& g : G) {
+            bool win = false; for (auto& a : g.a) if (a.code == CODE(-2, 12) && !a.p.empty() && a.p[0].s1 == 92) win = true;
+            if (win) for (auto& a : g.a) if (a.type() >= 0 && a.p.size() == 1) { set = &a; stage = a.oi; break; }
+            if (set) break;
+        }
+        const Evt* zero = nullptr;
+        if (set) for (auto& g : G) for (auto& a : g.a) if (!zero && a.code == set->code && a.oi == stage && evalInt(a.p[0]) == 0) zero = &a;
+        if (zero) {
+            Evt clear = *zero;
+            for (auto& g : G) for (auto& a : g.a) if (a.code == CODE(-2, 11) && !a.p.empty() && a.p[0].s1 == 118) { g.a.push_back(clear); break; }
+        }
+        LOG("run patch: %s\n", zero ? "ok" : "not found");
+    }
     std::vector<int> gstack;
     for (int i = 0; i < n; i++) {
         Group& g = G[i];

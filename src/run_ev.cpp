@@ -1,6 +1,13 @@
 // FNaF3 Vita port - event engine: conditions, actions, main loop, drawing
 #include "run.hpp"
 
+extern bool gWorld;
+namespace plat { int gPadArrows = 0; }
+// D-pad / stick in FNaF World's map: the arrow counts as "held" without moving the finger, so two can be held (diagonals)
+static bool padArrow(const std::string& n) {
+    const int m = plat::gPadArrows;
+    return ((m & 1) && n == "button up") || ((m & 2) && n == "button down") || ((m & 4) && n == "button left") || ((m & 8) && n == "button right") || ((m & 16) && n == "map button");
+}
 #define CODE(lo, hi) ((int)(((uint32_t)(uint16_t)(short)(hi) << 16) | (uint16_t)(short)(lo)))
 
 // ------------------------------------------------------------ selection save/restore
@@ -158,7 +165,7 @@ bool Run::evalCond(Evt& c, bool first) {
                 std::string n = evalStr(c.p[0]);
                 return curTrigger == 3 && lower(n) == lower(trigString);
             }
-            case CODE(-6, -8): return R(mouseDown);   // mouse button held
+            case CODE(-6, -8): return R(mouseDown || (gWorld && plat::gPadArrows));   // mouse button held
             case CODE(-2, -1): { int s = c.p.empty() ? -1 : (c.p[0].hasExp ? evalInt(c.p[0]) : c.p[0].s1); return R(!snd::soundPlaying(s)); }   // sample not playing
             case CODE(-4, -2): { int t = c.p[0].code == 22 ? evalInt(c.p[0]) : c.p[0].i1; return R(timer < t); }
             case CODE(-6, -1): return R(keysPressed[keyFromParam(c.p[0])]);
@@ -166,7 +173,8 @@ bool Run::evalCond(Evt& c, bool first) {
             case CODE(-6, -4): {   // mouse over object
                 int mx = mouseX, my = mouseY;
                 const bool any = app->name.find("World") != std::string::npos;   // FNaF World: hidden touch areas still count
-                return filter(c.p[0].oi, neg, [&](Obj* o) { return (any || (o->visible && o->shown && layerOn(o))) && pointIn(o, mx, my); });
+                return filter(c.p[0].oi, neg, [&](Obj* o) { if (any && plat::gPadArrows && padArrow(o->def->name)) return true;
+                    return (any || (o->visible && o->shown && layerOn(o))) && pointIn(o, mx, my); });
             }
             case CODE(-6, -5): return R(clickCount > 0 && (c.p[0].s1 & 0xFF) == 0);
             case CODE(-6, -7): {   // click on object
@@ -387,7 +395,7 @@ void Run::execAction(Evt& a) {
             case CODE(-1, 15): { int id = a.p[0].s1; loopStopped[id] = true; return; }
             case CODE(-1, 43): childPending = true; childParam = &a.p[0]; return;
             case CODE(-2, 0): { snd::play(a.p[0].s1, -1, 1, 100); return; }
-            case CODE(-2, 1): snd::stopAll(); return;
+            case CODE(-2, 1): if (app->name.find("World") != std::string::npos) snd::stopLoops(); else snd::stopAll(); return;
             case CODE(-2, 11): { int ch = evalInt(a.p[1]) - 1; snd::play(a.p[0].s1, ch, 1, -1); return; }
             case CODE(-2, 12): { int ch = evalInt(a.p[1]) - 1; int loops = evalInt(a.p[2]); snd::play(a.p[0].s1, ch, loops, -1); return; }
             case CODE(-2, 13): snd::stopChannel(evalInt(a.p[0]) - 1); return;

@@ -726,6 +726,8 @@ void play(int sound, int channel, int loops, int volume) {
 void stopSound(int sound) { SDL_LockAudioDevice(dev); for (auto& c : ch) if (c.sound == sound) closeChan(c); SDL_UnlockAudioDevice(dev); }
 void stopChannel(int i) { if (i < 0 || i >= NCH) return; if (ENVC("FNAF_SNDLOG")) LOG("snd stop ch %d\n", i); SDL_LockAudioDevice(dev); closeChan(ch[i]); SDL_UnlockAudioDevice(dev); }
 void stopAll() { if (ENVC("FNAF_SNDLOG")) LOG("snd stopAll\n"); SDL_LockAudioDevice(dev); for (auto& c : ch) closeChan(c); SDL_UnlockAudioDevice(dev); }
+// FNaF World changes music with "stop all sounds": only the looping ones stop, so jingles and clicks can finish
+void stopLoops() { SDL_LockAudioDevice(dev); for (auto& c : ch) if (c.loops != 1) closeChan(c); SDL_UnlockAudioDevice(dev); }
 void setChannelVolume(int i, int v) { if (i < 0 || i >= NCH) return; ch[i].vol = std::max(0, std::min(100, v)); }
 void setMainVolume(int v) { mainVol = std::max(0, std::min(100, v)); }
 bool channelPlaying(int i) { if (i < 0 || i >= NCH) return false; return ch[i].v != nullptr && !ch[i].paused; }
@@ -1063,13 +1065,16 @@ static void worldControls(Run* rh) {
     statsTrack(rh);
     if (optAuto) autoBattle(rh);
     auto pressed = [&](bool PadState::*b) { return pad_.*b && !(prevPad.*b); };
-    const char* dir = pad_.up ? "button up" : pad_.down ? "button down" : pad_.left ? "button left" : pad_.right ? "button right" : nullptr;
-    const char* hold = dir ? dir : (pad_.r1 ? "RUN" : nullptr);
-    float hx = 0, hy = 0; Obj* ho = hold ? findObj(rh, hold, false) : nullptr;
+    // walking on the map: virtual arrows (both at once = diagonal). SELECT opens / closes the map.
+    static bool mapOpen = false;
+    if (rh->loopCount <= 2 || rh->frameIndex != 5) mapOpen = false;
+    if (pressed(&PadState::select) && rh->frameIndex == 5) mapOpen = !mapOpen;
+    int arrows = (pad_.up ? 1 : 0) | (pad_.down ? 2 : 0) | (pad_.left ? 4 : 0) | (pad_.right ? 8 : 0);
+    if (arrows) mapOpen = false;
+    gPadArrows = mapOpen ? 16 : arrows;
+    float hx = 0, hy = 0; Obj* ho = pad_.r1 ? findObj(rh, "RUN", false) : nullptr;
     bool on = ho && objScreenCenter(rh, ho, hx, hy);
-    static const char* lastHold = nullptr;
-    if (on && lastHold && hold != lastHold) holdAt(-13, 0, 0, false);   // change of arrow: lift the finger first
-    holdAt(-13, hx, hy, on); lastHold = on ? hold : nullptr;
+    holdAt(-13, hx, hy, on);
     int pick = pressed(&PadState::square) ? 0 : pressed(&PadState::triangle) ? 1 : pressed(&PadState::circle) ? 2 : -1;
     if (pick >= 0) {
         std::vector<Obj*> v; for (Obj* o : rh->objects) if (!o->dead && o->def->name == "button" && o->visible && o->shown) v.push_back(o);
@@ -1243,7 +1248,7 @@ static struct { bool open = false, waiting = false, waitRelease = false; int sel
 static const int BM_ROWS = plat::A_COUNT + 1;   // row 0 = preset
 static const int BM_Y0 = 100, BM_RH = 38;
 static const int OPT_FRAME = 26;
-#define PORT_VERSION (gWorld ? "1.0.0" : "1.0.2")
+#define PORT_VERSION (gWorld ? "1.0.1" : "1.0.2")
 static bool optItemHit(float x, float y) { return x >= 544 && x < 944 && y >= 520 && y < 650; }
 static bool anyPadHeld(const plat::PadState& p) {
     return p.up || p.down || p.left || p.right || p.cross || p.circle || p.square || p.triangle || p.l1 || p.r1 || p.start || p.select;
@@ -2411,7 +2416,7 @@ int main(int argc, char** argv) {
             int nf = rh->nextFrame;
             rh->endFrame();
             touchReset();
-            if (!(app->gaNewFlags & 1)) snd::stopAll();   // FNaF 3 sets "play samples over frames": menu music keeps going
+            if (!(app->gaNewFlags & 1)) { if (app->name.find("World") != std::string::npos) snd::stopLoops(); else snd::stopAll(); }   // FNaF 3 sets "play samples over frames": menu music keeps going
             if (nf >= (int)app->frameOffsets.size()) break;
             LOG("-> frame %d\n", nf);
             rh->startFrame(nf);
