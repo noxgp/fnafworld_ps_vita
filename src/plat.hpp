@@ -31,6 +31,10 @@ void flushCache();
 void preload(const std::vector<int>& imgs);
 void prefetchAsync(const std::vector<int>& imgs);
 void pump(size_t maxBytes);
+bool streaming();                                 // FNaF World: pictures are read in the background
+bool ready(int img);                              // already in video memory
+void want(const int* imgs, int n, bool urgent);   // read these in the background
+bool streamIdle(); void streamPump(size_t maxBytes); void streamClear();
 }
 
 namespace snd {

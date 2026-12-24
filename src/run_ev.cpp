@@ -597,6 +597,7 @@ void Run::callActions(int gi) {
     childPending = false; childParam = nullptr;
     actionOn = true;
     std::vector<bool> isObjAct(g.a.size());
+    std::map<size_t, std::vector<Obj*>> createAt;
     for (size_t i = 0; i < g.a.size(); i++) { short lo = (short)(g.a[i].code & 0xFFFF); isObjAct[i] = lo >= 0; }
     for (int k = 0; ; k++) {
         bool any = false;
@@ -604,6 +605,22 @@ void Run::callActions(int gi) {
             Evt& a = g.a[i];
             if (fr == nullptr) return;
             if (!isObjAct[i]) {
+                if (gWorld && a.code == CODE(-5, 0) && !a.p.empty() && a.p[0].posParent != -1) {
+                    // Fusion repeats "create at an object's position" for every selected object (the swirls of
+                    // Jumpscare appear over all enemies, not only the first)
+                    if (k == 0) {
+                        std::vector<OIL*> ls; collectOils(a.p[0].posParent, ls);
+                        for (OIL* l : ls) for (Obj* o : selected(l)) if (!o->dead) {
+                            bool same = false;   // several on the very same spot (eight stars that have flown together): one is enough
+                            for (Obj* q : createAt[i]) if (q->x == o->x && q->y == o->y && q->layer == o->layer) { same = true; break; }
+                            if (!same) createAt[i].push_back(o);
+                        }
+                    }
+                    auto& ps = createAt[i];
+                    if (k < (int)ps.size()) { if (!ps[k]->dead) { actObj = ps[k]; actOil = ps[k]->oil; actionLoopIdx = k; execAction(a); } any = true; }
+                    else if (k == 0) { actObj = nullptr; actOil = nullptr; actionLoopIdx = 0; execAction(a); }
+                    continue;
+                }
                 if (k == 0) { actObj = nullptr; actOil = nullptr; actionLoopIdx = 0; execAction(a); }
                 continue;
             }

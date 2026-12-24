@@ -76,7 +76,7 @@ struct Tex { SDL_Texture* t = nullptr; size_t bytes = 0; std::list<int>::iterato
 static std::unordered_map<int, Tex> texs;
 static std::list<int> lru;
 static size_t texBytes = 0;
-int texMade = 0;
+int texMade = 0; int gRunTimer = 0;
 #ifdef __vita__
 static size_t TEX_BUDGET = 190u << 20;
 #else
@@ -119,7 +119,8 @@ bool init(int appW, int appH, int screenW, int screenH) {
     LOG("pak images %u\n", n);
     return true;
 }
-void shutdown() { if (pak) fclose(pak); }
+static void streamStop();
+void shutdown() { streamStop(); if (pak) fclose(pak); }
 // pictures the port draws itself (Vita Options buttons and panels), above all pak handles
 static const int CUSTOM_BASE = 1 << 20;
 static std::vector<ImgInfo> cinfos; static std::vector<SDL_Texture*> ctexs;
@@ -208,7 +209,20 @@ static SDL_Texture* tex(int h) {
     if (it != texs.end()) { lru.erase(it->second.it); lru.push_front(h); it->second.it = lru.begin(); return it->second.t; }
     const ImgInfo* ii = info(h); if (!ii) return nullptr;
     std::vector<uint8_t> b = blobOf(h); if (b.empty()) return nullptr;
+    if (ENVC("FNAF_SYNCLOG")) LOG("sync t=%d %d %.0fKB cache %.1fMB\n", gRunTimer, h, ii->sz/1024.0, texBytes/1048576.0);
     return makeTex(h, b);
+}
+static size_t maskBytes = 0;
+static std::vector<uint8_t>& makeMask(int h, const ImgInfo& ii, const std::vector<uint8_t>& b) {   // opacity of every pixel
+    if (maskBytes > (40u << 20)) { masks.clear(); maskBytes = 0; }
+    maskBytes += (size_t)ii.tw * ii.th;
+    int stride = (ii.tw + 7) & ~7;
+    std::vector<uint8_t> m((size_t)ii.tw * ii.th);
+    if (!b.empty()) for (int y = 0; y < ii.th; y++) for (int x = 0; x < ii.tw; x++) {
+        size_t q = (size_t)y * stride + x;
+        m[(size_t)y * ii.tw + x] = ii.tf == 1 ? b[q * 4 + 3] : (b[q * 2] & 15) * 17;
+    }
+    return masks[h] = std::move(m);
 }
 static SDL_Texture* makeTex(int h, std::vector<uint8_t>& b) {
     const ImgInfo* ii = info(h); if (!ii) return nullptr;
@@ -220,10 +234,77 @@ static SDL_Texture* makeTex(int h, std::vector<uint8_t>& b) {
     SDL_UpdateTexture(t, nullptr, b.data(), stride * bpp);
     SDL_SetTextureBlendMode(t, ii->tf == 3 ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND);
     Tex tx; tx.t = t; tx.bytes = (size_t)stride * ii->th * bpp;
+    if (::gWorld && ii->tf == 2 && ii->sz <= (48u << 10) && !masks.count(h)) makeMask(h, *ii, b);   // small pictures are often collision-tested: no second file read
     lru.push_front(h); tx.it = lru.begin();
     texs[h] = tx; texBytes += tx.bytes; texMade++;
     evict();
     return t;
+}
+
+// ---- streaming (FNaF World): a background thread reads the pictures the game is about to show; the main loop
+// turns a few of them into textures per screen frame. Without it every new animation frame is a file read in the
+// middle of a battle.
+static SDL_Thread* stThread = nullptr; static SDL_mutex* stMutex = nullptr; static SDL_cond* stCond = nullptr;
+static std::deque<int> stQueue; static std::unordered_set<int> stPending;   // waiting; waiting, being read or ready
+static std::deque<std::pair<int, std::vector<uint8_t>>> stReady; static size_t stReadyBytes = 0;
+static bool stQuit = false;
+static int streamMain(void*) {
+    FILE* f = fopen(data_path("images.pak").c_str(), "rb");
+    SDL_LockMutex(stMutex);
+    while (!stQuit) {
+        if (stQueue.empty() || stReadyBytes > (8u << 20)) { SDL_CondWait(stCond, stMutex); continue; }
+        int h = stQueue.front(); stQueue.pop_front();
+        SDL_UnlockMutex(stMutex);
+        const ImgInfo* ii = info(h); std::vector<uint8_t> b;
+        if (f && ii) { b.resize(ii->sz); fseek(f, ii->off, SEEK_SET); if (fread(b.data(), 1, ii->sz, f) != ii->sz) b.clear(); }
+        SDL_LockMutex(stMutex);
+        stReadyBytes += b.size(); stReady.emplace_back(h, std::move(b));
+    }
+    SDL_UnlockMutex(stMutex);
+    if (f) fclose(f);
+    return 0;
+}
+bool ready(int h) { return h >= CUSTOM_BASE || texs.count(h) > 0; }
+bool streaming() { static int on = !headSurf || ENVC("FNAF_STREAM"); return on; }
+void want(const int* imgs, int n, bool urgent) {
+    if (!streaming()) return;
+    bool locked = false;
+    for (int k = 0; k < n; k++) {
+        int h = imgs[urgent ? n - 1 - k : k];   // urgent ones go to the front, first picture first
+        if (h < 0 || h >= CUSTOM_BASE || texs.count(h)) continue;
+        if (!stThread) { stMutex = SDL_CreateMutex(); stCond = SDL_CreateCond(); stThread = SDL_CreateThread(streamMain, "stream", nullptr); if (!stThread) return; }
+        if (!locked) { SDL_LockMutex(stMutex); locked = true; }
+        if (!stPending.insert(h).second) {
+            if (!urgent) continue;
+            auto it = std::find(stQueue.begin(), stQueue.end(), h);
+            if (it == stQueue.end()) continue;   // already read
+            stQueue.erase(it);
+        }
+        if (urgent) stQueue.push_front(h); else stQueue.push_back(h);
+    }
+    if (locked) { SDL_CondSignal(stCond); SDL_UnlockMutex(stMutex); }
+}
+bool streamIdle() { if (!stThread) return true; SDL_LockMutex(stMutex); bool i = stPending.empty(); SDL_UnlockMutex(stMutex); return i; }
+void streamPump(size_t maxBytes) {
+    if (!stThread) return;
+    size_t done = 0;
+    while (done < maxBytes) {
+        SDL_LockMutex(stMutex);
+        if (stReady.empty()) { SDL_UnlockMutex(stMutex); break; }
+        std::pair<int, std::vector<uint8_t>> e = std::move(stReady.front()); stReady.pop_front();
+        stReadyBytes -= e.second.size(); stPending.erase(e.first);
+        SDL_CondSignal(stCond); SDL_UnlockMutex(stMutex);
+        if (!e.second.empty() && !texs.count(e.first)) { makeTex(e.first, e.second); done += e.second.size(); }
+    }
+}
+static void streamStop() {
+    if (!stThread) return;
+    SDL_LockMutex(stMutex); stQuit = true; SDL_CondSignal(stCond); SDL_UnlockMutex(stMutex);
+    SDL_WaitThread(stThread, nullptr); stThread = nullptr;
+}
+void streamClear() {   // a new frame: what is still queued belongs to the old one
+    if (!stThread) return;
+    SDL_LockMutex(stMutex); for (int h : stQueue) stPending.erase(h); stQueue.clear(); SDL_UnlockMutex(stMutex);
 }
 
 bool alphaAt(int h, int px, int py) {
@@ -233,19 +314,9 @@ bool alphaAt(int h, int px, int py) {
     if (ii->tf == 3) return true;
     auto it = masks.find(h);
     if (it == masks.end()) {
-        static size_t maskBytes = 0;
-        if (maskBytes > (40u << 20)) { masks.clear(); maskBytes = 0; }
-        maskBytes += (size_t)ii->tw * ii->th;
         std::vector<uint8_t> b = blobOf(h);
-        int stride = (ii->tw + 7) & ~7;
-        std::vector<uint8_t> m((size_t)ii->tw * ii->th);
-        for (int y = 0; y < ii->th; y++) for (int x = 0; x < ii->tw; x++) {
-            uint8_t a;
-            if (ii->tf == 1) a = b[((size_t)y * stride + x) * 4 + 3];
-            else { uint16_t v = b[((size_t)y * stride + x) * 2] | (b[((size_t)y * stride + x) * 2 + 1] << 8); a = (v & 15) * 17; }
-            m[(size_t)y * ii->tw + x] = a;
-        }
-        it = masks.emplace(h, std::move(m)).first;
+        if (ENVC("FNAF_SYNCLOG")) LOG("mask t=%d %d %.0fKB\n", gRunTimer, h, ii->sz/1024.0);
+        makeMask(h, *ii, b); it = masks.find(h);
     }
     int tx = px * ii->tw / ii->w, ty = py * ii->th / ii->h;
     return it->second[(size_t)ty * ii->tw + tx] > 8;
@@ -1269,7 +1340,7 @@ static struct { bool open = false, waiting = false, waitRelease = false; int sel
 static const int BM_ROWS = plat::A_COUNT + 1;   // row 0 = preset
 static const int BM_Y0 = 100, BM_RH = 38;
 static const int OPT_FRAME = 26;
-#define PORT_VERSION (gWorld ? "1.0.1" : "1.0.2")
+#define PORT_VERSION (gWorld ? "1.0.2" : "1.0.2")
 static bool optItemHit(float x, float y) { return x >= 544 && x < 944 && y >= 520 && y < 650; }
 static bool anyPadHeld(const plat::PadState& p) {
     return p.up || p.down || p.left || p.right || p.cross || p.circle || p.square || p.triangle || p.l1 || p.r1 || p.start || p.select;
@@ -1554,7 +1625,7 @@ extern bool gWorld;
 static bool pausable(Run* rh) { int f = rh->frameIndex; if (gWorld) return f > 2; return f == 3 || f == 16 || (f >= 19 && f <= 24); }
 static void pauseClose() { pz.on = false; pz.waitRelease = true; snd::pauseDevice(false); }
 // returns true while paused: the game neither steps nor gets input
-bool havePcAnims(); void setPcAnims(bool on);
+bool havePcAnims(); void setPcAnims(bool on); static void switchPcAnims(Run* rh);
 // items: RESUME, [PC ANIMS ON/OFF (FNaF World with pcanim.map)], QUIT
 static std::vector<std::string> pzItems() {
     std::vector<std::string> v = {"RESUME"};
@@ -1789,6 +1860,7 @@ static int counterVal(Run* rh, const char* name) {
 static void statsTrack(Run* rh) {
     vitaDataLoad();
     static int lastArea = -1; static bool wasBattle = false, won = false; static int tokMax = 0;
+    static std::vector<std::string> newFoes;
     static std::set<std::string> foes; static uint64_t lastSec = SDL_GetTicks64(); static int saveTick = 0;
     uint64_t now = SDL_GetTicks64();
     if (rh->frameIndex > 2 && now - lastSec >= 1000) { stats["seconds"] += (now - lastSec) / 1000; lastSec += (now - lastSec) / 1000 * 1000; }
@@ -1801,7 +1873,7 @@ static void statsTrack(Run* rh) {
             if (foes.insert(o->text).second) {
                 EnemyRec& r = recs[o->text]; r.seen++;
                 if (lastArea >= 0 && std::find(r.areas.begin(), r.areas.end(), lastArea) == r.areas.end() && r.areas.size() < 6) r.areas.push_back(lastArea);
-                if (almSeen.insert(o->text).second) { if (FILE* f = fopen(save_path("almanac.txt").c_str(), "ab")) { fprintf(f, "%s\n", o->text.c_str()); fclose(f); } }
+                if (almSeen.insert(o->text).second) newFoes.push_back(o->text);   // written after the battle: no file access in the middle of it
             }
         }
         if (!won && findObj(rh, "victory", false)) { won = true; stats["wins"]++; for (auto& n : foes) recs[n].beaten++; }
@@ -1809,6 +1881,7 @@ static void statsTrack(Run* rh) {
     }
     if (!battle && wasBattle) {
         if (won) stats["tokens"] += tokMax; else stats["fled"]++;
+        if (!newFoes.empty()) { if (FILE* f = fopen(save_path("almanac.txt").c_str(), "ab")) { for (auto& n : newFoes) fprintf(f, "%s\n", n.c_str()); fclose(f); } newFoes.clear(); }
         vitaDataSave(); trophyCheck();
     }
     wasBattle = battle; gInBattle = battle;
@@ -1929,7 +2002,7 @@ static bool vitaMenu(Run* rh) {
         else if (it == "TROPHIES") { vo.screen = 3; vo.page = 0; trophyCheck(); }
         else if (int* v = items[pick].second) {
             *v ^= 1; saveBindings();
-            if (v == &optPcAnim) { setPcAnims(optPcAnim); for (Obj* o : rh->objects) { o->raAnimDirOffset = nullptr; o->raAnimFrame = 0; rh->updateAnim(o, false); } }
+            if (v == &optPcAnim) switchPcAnims(rh);
         }
     }
     return true;
@@ -2102,8 +2175,7 @@ static bool pauseMenu(Run* rh) {
     else if (pick == n - 1) { pauseClose(); rh->nextFrame = gWorld ? 2 : 1; }   // back to the title screen (progress is kept, like quitting the app)
 #ifdef VITA_OPTIONS_LOCKED
     else if (pick > 0 && items[pick].rfind("PC ANIMS", 0) == 0) {   // switch the pictures, restart each object's current animation cleanly
-        optPcAnim ^= 1; setPcAnims(optPcAnim); saveBindings();
-        for (Obj* o : rh->objects) { o->raAnimDirOffset = nullptr; o->raAnimFrame = 0; rh->updateAnim(o, false); }
+        optPcAnim ^= 1; switchPcAnims(rh); saveBindings();
     }
     else if (pick > 0 && items[pick].rfind("JOYSTICK", 0) == 0) { optHideStick ^= 1; saveBindings(); }
 #else
@@ -2133,6 +2205,42 @@ static void drawCRT(Run* rh) {
     for (int i = 0; i < 6; i++) {   // darker edges
         int a = 60 - i * 10, w = 6 + i * 6;
         gfx::rect(0, 0, w, rh->app->h, 0x000000, a / 3); gfx::rect(rh->app->w - w, 0, w, rh->app->h, 0x000000, a / 3);
+    }
+}
+
+// ask for the pictures this object's animation shows next
+static void streamAhead(Obj* o) {
+    AnimDir* ad = o->raAnimDirOffset;
+    if (!gfx::streaming() || !o->hasAnim || !ad || ad->frames.size() < 2 || o->raAnimNumberOfFrame == 0) return;
+    int n = (int)ad->frames.size(), f = std::min(std::max(0, o->raAnimFrame), n - 1);
+    if (o->streamDir != ad) { o->streamDir = ad; gfx::want(ad->frames.data() + f, n - f, false); if (f) gfx::want(ad->frames.data(), f, false); }
+    int next[4]; for (int k = 0; k < 4; k++) next[k] = f + 1 + k < n ? ad->frames[f + 1 + k] : ad->frames[(f + 1 + k) % n];
+    gfx::want(next, 4, true);
+}
+static int gBackdrop = -1;   // battle background: the biggest single picture (almost 1 MB)
+// While walking around: have the party's battle pictures ready before the next battle starts
+static void streamParty(Run* rh) {
+    extern bool gInBattle;
+    static int tick = 0;
+    if (!gfx::streaming() || rh->frameIndex != 5 || gInBattle || ++tick % 60 || !gfx::streamIdle()) return;
+    static OIDef* chr = nullptr;
+    if (!chr) for (auto& kv : rh->app->ois) if (kv.second->type == 2 && kv.second->name == "character") { chr = kv.second; break; }
+    if (!chr || !chr->anims) return;
+    if (gBackdrop < 0) for (auto& g : rh->fr->groups) for (auto& a : g.a) for (auto& p : a.p) if (gBackdrop < 0 && p.code == 9) {   // the one this frame's events create
+        OIDef* d = rh->app->oi(p.cdpOi);
+        if (d && d->type == 2 && d->name == "background" && d->anims) for (Anim* an : d->anims->anims) if (an) for (AnimDir* ad : an->dirs) if (ad && !ad->frames.empty() && gBackdrop < 0) gBackdrop = ad->frames[0];
+    }
+    if (gBackdrop >= 0) gfx::want(&gBackdrop, 1, true);
+    size_t total = 0;
+    for (int k = 1; k <= 8; k++) {
+        char n[16]; snprintf(n, sizeof n, "slot %d", k);
+        int v = counterVal(rh, n), a = v == 1 ? 0 : v + 10;   // the game's own numbering
+        if (v <= 0 || a >= (int)chr->anims->anims.size() || !chr->anims->anims[a]) continue;
+        for (AnimDir* d : chr->anims->anims[a]->dirs) if (d) {
+            for (int h : d->frames) if (const ImgInfo* ii = gfx::info(h)) total += ii->sz;
+            if (total > (28u << 20)) return;
+            gfx::want(d->frames.data(), (int)d->frames.size(), false);
+        }
     }
 }
 
@@ -2201,6 +2309,9 @@ void Run::draw() {
                 case 2: case 44:
                     if (gWorld && (plat::optHideStick || ENVC("FNAF_HIDESTICK")) && isStickPart(o)) break;   // hidden on-screen joystick: still touchable
                     if (o->img >= 0) {
+                        int img = o->img;
+                        extern bool gInBattle;
+                        if (gWorld && gInBattle) streamAhead(o);   // also what is about to slide in from the side
                         if (const ImgInfo* ii = gfx::info(o->img)) {   // skip pictures that are entirely off screen
                             float sx = fabsf(o->scaleX), sy = fabsf(o->scaleY);
                             float r = (o->angle != 0) ? (ii->w * sx + ii->h * sy) : 0;
@@ -2208,7 +2319,14 @@ void Run::draw() {
                             float x1 = r ? x + r : x0 + ii->w * sx, y1 = r ? y + r : y0 + ii->h * sy;
                             if (x1 <= 0 || y1 <= 0 || x0 >= app->w || y0 >= app->h) break;
                         }
-                        gfx::image(o->img, x, y, o->scaleX, o->scaleY, o->angle, op, rgb, add);
+                        if (gWorld && gfx::streaming()) {
+                            if (gInBattle) if (const ImgInfo* bi = gfx::info(img)) if (bi->sz > (600u << 10)) gBackdrop = img;   // most battles in a row share it
+                            if (!gInBattle) streamAhead(o);
+                            // next picture still being read: keep the last one for a moment instead of stopping the game
+                            if (o->hasAnim && !gfx::ready(img) && o->drawnImg >= 0 && o->lateFrames < 20 && gfx::ready(o->drawnImg)) { gfx::want(&img, 1, true); img = o->drawnImg; o->lateFrames++; }
+                            else { o->drawnImg = img; o->lateFrames = 0; }
+                        }
+                        gfx::image(img, x, y, o->scaleX, o->scaleY, o->angle, op, rgb, add);
                     }
                     break;
                 case 3:
@@ -2233,7 +2351,7 @@ void Run::draw() {
                         float cx = x - tw;
                         // FNaF World's victory box puts its numbers flush against the box border on this screen size;
                         // pull them in a little so they sit inside the box
-                        if (gWorld && (d->name == "exp earned" || d->name == "tokens")) { cx -= 16; y -= 8; }
+                        if (gWorld && frameIndex == 5 && (d->name == "exp earned" || d->name == "tokens")) { cx -= 16; y -= 8; }
                         for (int h : imgs) { auto* ii = gfx::info(h); if (!ii) continue; if (gWorld) gfx::image(h, cx + ii->hx, y - th + ii->hy, 1, 1, 0, op, 0xFFFFFF, false); /* top-left at the rectangle, like the runtime */ else gfx::image(h, cx + ii->hx, y - th + ii->hy, 1, 1, 0, op, 0xFFFFFF, false); cx += ii->w; }
                     } else if (d->dtype == 4 && !d->cframes.empty()) {
                         int n = (int)d->cframes.size();
@@ -2285,6 +2403,24 @@ struct PcSwap { AnimDir* dir; AnimDir android, pc; };
 static std::vector<PcSwap> gPcSwap;
 bool havePcAnims() { return !gPcSwap.empty(); }
 void setPcAnims(bool on) { for (auto& w : gPcSwap) *w.dir = on ? w.pc : w.android; }
+// Switching while the game runs: everything on screen carries on from the same point of its animation
+static void switchPcAnims(Run* rh) {
+    std::map<AnimDir*, int> before; for (auto& w : gPcSwap) before[w.dir] = (int)w.dir->frames.size();
+    setPcAnims(plat::optPcAnim);
+    for (Obj* o : rh->objects) {
+        AnimDir* ad = o->raAnimDirOffset; auto it = before.find(ad);
+        if (!ad || it == before.end() || ad->frames.empty()) continue;
+        int was = std::max(1, it->second), nf = (int)ad->frames.size();
+        bool ended = o->raAnimNumberOfFrame == 0 && was > 1;   // played to its end: stays on the last picture
+        o->raAnimFrame = ended ? nf - 1 : std::min(nf - 1, o->raAnimFrame * nf / was);
+        if (o->raAnimFrameForced) { o->raAnimFrameForced = std::min(o->raAnimFrameForced, nf); o->raAnimFrame = o->raAnimFrameForced - 1; }
+        o->raAnimNumberOfFrame = ended || (nf == 1 && ad->minSpeed == 0) ? 0 : nf;
+        o->raAnimRepeatLoop = ad->repeatFrame; if (!o->raAnimRepeat != !ad->repeat) o->raAnimRepeat = ad->repeat;
+        o->raAnimMinSpeed = ad->minSpeed; o->raAnimMaxSpeed = ad->maxSpeed; o->raAnimDeltaSpeed = ad->maxSpeed - ad->minSpeed;
+        o->raAnimDelta = ad->minSpeed; o->raAnimSpeed = -1; o->streamDir = nullptr;
+        o->setImage(ad->frames[o->raAnimFrame]);
+    }
+}
 static int applyPcAnims(App* app) {
     std::vector<uint8_t> m = readFile(data_path("pcanim.map"));
     if (m.size() < 8 || memcmp(m.data(), "FWPM", 4)) return 0;
@@ -2400,7 +2536,7 @@ int main(int argc, char** argv) {
         if (vitaMenu(rh) || pauseMenu(rh)) {   // paused: draw the frozen game and the menu, nothing steps
             plat::blockInput();
             if (rh->nextFrame < 0) {
-                gfx::pump(12u << 20); rh->draw(); gfx::end();
+                gfx::pump(12u << 20); gfx::streamPump(1u << 20); rh->draw(); gfx::end();
                 if (shot && shotName != "DUMP") gfx::screenshot(shotName.c_str());
                 if (maxMs >= 0 && simTime >= maxMs) break;
                 continue;
@@ -2426,7 +2562,7 @@ int main(int argc, char** argv) {
         uint64_t pf0 = SDL_GetPerformanceCounter();
         for (int st = 0; st < steps; st++) {
             if (st > 0) { plat::prevPad = plat::pad_; plat::consumeClick(); worldControls(rh); }
-            rh->timerDelta = dt; rh->timer += dt;
+            rh->timerDelta = dt; rh->timer += dt; gfx::gRunTimer = (int)rh->timer;
             if (headless && !ENVC("FNAF_AUDIO")) snd::advance((int)dt);
             rh->step();
             if (rh->nextFrame >= 0 || rh->quit) break;
@@ -2440,10 +2576,13 @@ int main(int argc, char** argv) {
             if (!(app->gaNewFlags & 1)) { if (app->name.find("World") != std::string::npos) snd::stopLoops(); else snd::stopAll(); }   // FNaF 3 sets "play samples over frames": menu music keeps going
             if (nf >= (int)app->frameOffsets.size()) break;
             LOG("-> frame %d\n", nf);
+            if (gWorld) gfx::streamClear();
             rh->startFrame(nf);
         }
         gfx::pump(12u << 20);
+        if (gWorld) { streamParty(rh); gfx::streamPump(640u << 10); }
         uint64_t pf2 = SDL_GetPerformanceCounter();
+        if (headless && ENVC("FNAF_STREAM")) SDL_Delay(8);   // test: give the background loader time, as on the console
         rh->draw();
         { static bool perf = ENVC("FNAF_PERF") != nullptr; static double sStep = 0, sDraw = 0; static int nPerf = 0;
           if (perf) { double f = 1000.0 / SDL_GetPerformanceFrequency(); sStep += (pf1 - pf0) * f; sDraw += (SDL_GetPerformanceCounter() - pf2) * f;

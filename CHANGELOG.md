@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.0.2
+
+- Switching PC animations on or off in the pause menu takes effect at once, in battles and on the map (characters no longer freeze)
+- Smoother battles, most of all the first one: pictures are read in the background, and the party's animations are ready before the battle starts
+- Jumpscare shows its swirl over every enemy; other effects also appear on everyone they hit
+- Token count sits inside its box in the shops
+
 ## v1.0.1
 
 - Walk diagonally
