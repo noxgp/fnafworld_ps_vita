@@ -2389,7 +2389,7 @@ void Run::draw() {
     }
     if (gWorld && frameIndex == 2 && plat::optCredit) {   // port credit, top-right of the title screen
         gfx::text(uiFont(16, true), "Ported to PS Vita by Nox", app->w - 310, 6, 300, 22, 0xFFFFFF, 2, 230);
-        gfx::text(uiFont(14, false), (std::string("V ") + PORT_VERSION).c_str(), app->w - 310, 26, 300, 20, 0xDDDDDD, 2, 230);
+        gfx::text(uiFont(14, false), (std::string("Update 2 (v") + PORT_VERSION + ")").c_str(), app->w - 310, 26, 300, 20, 0xDDDDDD, 2, 230);
     }
     if (!vo.open) drawPause(this);
     drawVitaUI(this);
