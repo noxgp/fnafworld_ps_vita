@@ -57,7 +57,7 @@ bool soundPlaying(int sound);
 }
 
 namespace plat {
-extern int optCamMap, optStick, optMenuSnd, optCredit, optLoadIcon, optCRT, optPcAnim, optAuto, optSkip, optFast, optHpBar, optHideStick;   // Extra Options
+extern int optCamMap, optStick, optMenuSnd, optCredit, optLoadIcon, optCRT, optPcAnim, optAuto, optSkip, optFast, optHpBar, optHideStick, optFps;   // Extra Options
 struct Touch { int id; float x, y; bool down; };
 void pollInput();
 bool quitRequested();

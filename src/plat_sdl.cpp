@@ -838,9 +838,9 @@ int bindCustom[A_COUNT];
 // Extra Options (things the Android release doesn't have): camera arrows follow the map (1) or cycle (0),
 // right-stick cursor, menu blips, title-screen credit, loading icon
 #ifdef VITA_OPTIONS_LOCKED
-int optCamMap = 1, optStick = 1, optMenuSnd = 1, optCredit = 1, optLoadIcon = 1, optCRT = 0, optPcAnim = 1, optAuto = 0, optSkip = 1, optFast = 0, optHpBar = 0, optHideStick = 0;
+int optCamMap = 1, optStick = 1, optMenuSnd = 1, optCredit = 1, optLoadIcon = 1, optCRT = 0, optPcAnim = 1, optAuto = 0, optSkip = 1, optFast = 0, optHpBar = 0, optHideStick = 0, optFps = 0;
 #else
-int optCamMap = 1, optStick = 1, optMenuSnd = 1, optCredit = 1, optLoadIcon = 1, optCRT = 0, optPcAnim = 1, optAuto = 0, optSkip = 1, optFast = 0, optHpBar = 1, optHideStick = 0;
+int optCamMap = 1, optStick = 1, optMenuSnd = 1, optCredit = 1, optLoadIcon = 1, optCRT = 0, optPcAnim = 1, optAuto = 0, optSkip = 1, optFast = 0, optHpBar = 1, optHideStick = 0, optFps = 0;
 #endif
 static bool physBtn(const PadState& p, int b) {
     switch (b) { case 0: return p.cross; case 1: return p.circle; case 2: return p.square; case 3: return p.triangle;
@@ -855,8 +855,8 @@ void loadBindings() {
     FILE* f = fopen(bindFile().c_str(), "r"); if (!f) return;
     int p = 0; if (fscanf(f, "preset %d", &p) == 1) bindPreset = p ? 1 : 0;
     for (int i = 0; i < A_COUNT; i++) { int b; if (fscanf(f, " %d", &b) != 1) break; bindCustom[i] = (b >= -1 && b < 7) ? b : kClassic[i]; }
-    int e[12];
-    int n = fscanf(f, " extra %d %d %d %d %d %d %d %d %d %d %d %d", &e[0], &e[1], &e[2], &e[3], &e[4], &e[5], &e[6], &e[7], &e[8], &e[9], &e[10], &e[11]);
+    int e[13];
+    int n = fscanf(f, " extra %d %d %d %d %d %d %d %d %d %d %d %d %d", &e[0], &e[1], &e[2], &e[3], &e[4], &e[5], &e[6], &e[7], &e[8], &e[9], &e[10], &e[11], &e[12]);
     if (n >= 5) { optCamMap = !!e[0]; optStick = !!e[1]; optMenuSnd = !!e[2]; optCredit = !!e[3]; optLoadIcon = !!e[4]; }
     if (n >= 6) optCRT = !!e[5];
     if (n >= 7) optPcAnim = !!e[6];
@@ -865,6 +865,7 @@ void loadBindings() {
     if (n >= 10) optFast = !!e[9];
     if (n >= 11) optHpBar = !!e[10];
     if (n >= 12) optHideStick = !!e[11];
+    if (n >= 13) optFps = !!e[12];
 #ifdef VITA_OPTIONS_LOCKED
     optAuto = 0; optFast = 0; optHpBar = 0; optSkip = 1; optLoadIcon = 1; optCredit = 1;
 #endif
@@ -874,7 +875,7 @@ void saveBindings() {
     FILE* f = fopen(bindFile().c_str(), "w"); if (!f) return;
     fprintf(f, "preset %d\n", bindPreset);
     for (int i = 0; i < A_COUNT; i++) fprintf(f, "%d ", bindCustom[i]);
-    fprintf(f, "\nextra %d %d %d %d %d %d %d %d %d %d %d %d\n", optCamMap, optStick, optMenuSnd, optCredit, optLoadIcon, optCRT, optPcAnim, optAuto, optSkip, optFast, optHpBar, optHideStick); fclose(f);
+    fprintf(f, "\nextra %d %d %d %d %d %d %d %d %d %d %d %d %d\n", optCamMap, optStick, optMenuSnd, optCredit, optLoadIcon, optCRT, optPcAnim, optAuto, optSkip, optFast, optHpBar, optHideStick, optFps); fclose(f);
 }
 static int AW = 1024, AH = 768;
 const std::vector<Touch>& touches() { return tch; }
@@ -1626,9 +1627,10 @@ static bool pausable(Run* rh) { int f = rh->frameIndex; if (gWorld) return f > 2
 static void pauseClose() { pz.on = false; pz.waitRelease = true; snd::pauseDevice(false); }
 // returns true while paused: the game neither steps nor gets input
 bool havePcAnims(); void setPcAnims(bool on); static void switchPcAnims(Run* rh);
-// items: RESUME, [PC ANIMS ON/OFF (FNaF World with pcanim.map)], QUIT
+// items: RESUME, SHOW FPS, [PC ANIMS ON/OFF (FNaF World with pcanim.map)], QUIT
 static std::vector<std::string> pzItems() {
     std::vector<std::string> v = {"RESUME"};
+    if (gWorld) v.push_back(plat::optFps ? "SHOW FPS  ON" : "SHOW FPS  OFF");
 #ifdef VITA_OPTIONS_LOCKED
     // v1.x: two quick switches here; the full Vita Options come in v2.0
     if (gWorld && havePcAnims()) v.push_back(plat::optPcAnim ? "PC ANIMS  ON" : "PC ANIMS  OFF");
@@ -1641,6 +1643,7 @@ static std::vector<std::string> pzItems() {
 }
 static int pzY(Run* rh, int k, int n) {   // centre line of item k, in game pixels
     const float sy = rh->app->h / 768.f;
+    if (n >= 5) return (int)((320 + k * 72) * sy);
     return n <= 2 ? (int)((380 + k * 100) * sy) : (int)((350 + k * 90) * sy);
 }
 // ------------------------------------------------------------ FNaF World: Vita Options + Fazpedia
@@ -2172,6 +2175,7 @@ static bool pauseMenu(Run* rh) {
     if (pr(&PadState::cross)) pick = pz.sel;
     if (pr(&PadState::circle) || pr(&PadState::start)) pick = 0;
     if (pick == 0) pauseClose();
+    else if (pick > 0 && items[pick].rfind("SHOW FPS", 0) == 0) { optFps ^= 1; saveBindings(); }
     else if (pick == n - 1) { pauseClose(); rh->nextFrame = gWorld ? 2 : 1; }   // back to the title screen (progress is kept, like quitting the app)
 #ifdef VITA_OPTIONS_LOCKED
     else if (pick > 0 && items[pick].rfind("PC ANIMS", 0) == 0) {   // switch the pictures, restart each object's current animation cleanly
@@ -2179,7 +2183,7 @@ static bool pauseMenu(Run* rh) {
     }
     else if (pick > 0 && items[pick].rfind("JOYSTICK", 0) == 0) { optHideStick ^= 1; saveBindings(); }
 #else
-    else if (pick == 1) vitaOptionsOpen(rh, true);   // FNaF World: Vita Options over the pause menu
+    else if (pick > 0 && items[pick] == "VITA OPTIONS") vitaOptionsOpen(rh, true);   // FNaF World: Vita Options over the pause menu
 #endif
     return true;
 }
@@ -2208,6 +2212,18 @@ static void drawCRT(Run* rh) {
     }
 }
 
+// Pause menu > SHOW FPS: pictures really shown per second, top-left corner
+static void drawFps() {
+    static uint64_t since = 0; static int shown = 0, fps = 0;
+    uint64_t now = SDL_GetPerformanceCounter(), hz = SDL_GetPerformanceFrequency();
+    if (!since) since = now;
+    shown++;
+    if (now - since >= hz / 2) { fps = (int)(shown * (double)hz / (now - since) + 0.5); shown = 0; since = now; }
+    if (!plat::optFps) return;
+    char t[16]; snprintf(t, sizeof t, "%d FPS", fps);
+    gfx::rect(0, 0, 66, 20, 0x000000, 160);
+    gfx::text(uiFont(14, true), t, 5, 0, 200, 20, fps >= 50 ? 0x60FF60 : fps >= 30 ? 0xFFE060 : 0xFF6060, 4, 255);
+}
 // ask for the pictures this object's animation shows next
 static void streamAhead(Obj* o) {
     AnimDir* ad = o->raAnimDirOffset;
@@ -2216,6 +2232,17 @@ static void streamAhead(Obj* o) {
     if (o->streamDir != ad) { o->streamDir = ad; gfx::want(ad->frames.data() + f, n - f, false); if (f) gfx::want(ad->frames.data(), f, false); }
     int next[4]; for (int k = 0; k < 4; k++) next[k] = f + 1 + k < n ? ad->frames[f + 1 + k] : ad->frames[(f + 1 + k) % n];
     gfx::want(next, 4, true);
+}
+// Party select: the first pictures of every character's animation, so the big preview starts at once
+static void streamSelect(Run* rh) {
+    static int lastFrame = -1; bool entered = rh->frameIndex != lastFrame; lastFrame = rh->frameIndex;
+    if (!entered || rh->frameIndex != 4 || !gfx::streaming()) return;
+    OIDef* chr = nullptr;
+    for (auto& kv : rh->app->ois) if (kv.second->type == 2 && kv.second->name == "character") { chr = kv.second; break; }
+    if (!chr || !chr->anims) return;
+    for (int k = 0; k < 4; k++)   // first picture of everyone, then the second...
+        for (size_t a = 0; a < chr->anims->anims.size(); a++) if ((a == 0 || a >= 12) && chr->anims->anims[a])
+            for (AnimDir* d : chr->anims->anims[a]->dirs) if (d && k < (int)d->frames.size()) gfx::want(&d->frames[k], 1, false);
 }
 static int gBackdrop = -1;   // battle background: the biggest single picture (almost 1 MB)
 // While walking around: have the party's battle pictures ready before the next battle starts
@@ -2323,8 +2350,9 @@ void Run::draw() {
                             if (gInBattle) if (const ImgInfo* bi = gfx::info(img)) if (bi->sz > (600u << 10)) gBackdrop = img;   // most battles in a row share it
                             if (!gInBattle) streamAhead(o);
                             // next picture still being read: keep the last one for a moment instead of stopping the game
-                            if (o->hasAnim && !gfx::ready(img) && o->drawnImg >= 0 && o->lateFrames < 20 && gfx::ready(o->drawnImg)) { gfx::want(&img, 1, true); img = o->drawnImg; o->lateFrames++; }
-                            else { o->drawnImg = img; o->lateFrames = 0; }
+                            if (o->hasAnim && !gfx::ready(img) && o->drawnImg >= 0 && o->lateFrames < 20 && gfx::ready(o->drawnImg)
+                                && (frameIndex != 4 || o->drawnDir == o->raAnimDirOffset)) { gfx::want(&img, 1, true); img = o->drawnImg; o->lateFrames++; }
+                            else { o->drawnImg = img; o->drawnDir = o->raAnimDirOffset; o->lateFrames = 0; }   // party select: never the previous character's picture
                         }
                         gfx::image(img, x, y, o->scaleX, o->scaleY, o->angle, op, rgb, add);
                     }
@@ -2393,6 +2421,7 @@ void Run::draw() {
     }
     if (!vo.open) drawPause(this);
     drawVitaUI(this);
+    if (gWorld) drawFps();
 }
 
 // ------------------------------------------------------------ PC animations (FNaF World, data tool --pc)
@@ -2580,7 +2609,7 @@ int main(int argc, char** argv) {
             rh->startFrame(nf);
         }
         gfx::pump(12u << 20);
-        if (gWorld) { streamParty(rh); gfx::streamPump(640u << 10); }
+        if (gWorld) { streamParty(rh); streamSelect(rh); gfx::streamPump(640u << 10); }
         uint64_t pf2 = SDL_GetPerformanceCounter();
         if (headless && ENVC("FNAF_STREAM")) SDL_Delay(8);   // test: give the background loader time, as on the console
         rh->draw();

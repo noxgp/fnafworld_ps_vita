@@ -57,7 +57,7 @@ struct Obj {
     bool raAnimStopped = false;
     Anim* raAnimOffset = nullptr;
     AnimDir* raAnimDirOffset = nullptr;
-    AnimDir* streamDir = nullptr; int drawnImg = -1, lateFrames = 0;   // background loading: direction already asked for, picture shown last
+    AnimDir* streamDir = nullptr; AnimDir* drawnDir = nullptr; int drawnImg = -1, lateFrames = 0;   // background loading: direction already asked for, picture shown last
     // alterable values
     std::vector<Value> values;
     std::vector<std::string> strings;
