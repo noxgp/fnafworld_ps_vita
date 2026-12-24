@@ -6,7 +6,7 @@ This is not an emulator. It is a Clickteam Fusion runtime written from scratch i
 
 **This repository contains no game files.** You need your own legally obtained copy of the FNaF World Android APK (and, optionally, the PC version for its extra animations).
 
-## Features (v1.0.0)
+## Features (v1.0.1)
 
 - Full game: overworld, battles, chips, bytes, shops, party select, dungeons
 - 60 fps, stretched to the full Vita screen
@@ -49,7 +49,7 @@ You need a Vita with HENkaku/Ensō and VitaShell, Python 3 on a computer (Window
 
 In short:
 
-1. From the [Releases](../../releases) page download **`FNaFWorld_Vita.vpk`** and **`FNaFWorld_Vita_v1.0.0_DataTool.zip`**.
+1. From the [Releases](../../releases) page download **`FNaFWorld_Vita.vpk`** and **`FNaFWorld_Vita_v1.0.1_DataTool.zip`**.
 2. Unzip the DataTool and put into its folder:
    - `FNaFWorld_Vita.vpk`
    - your FNaF World Android APK

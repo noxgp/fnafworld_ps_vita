@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.0.1 (not released yet)
+## v1.0.1
 
 - Walk diagonally
 - SELECT opens and closes the map
