@@ -33,6 +33,16 @@ static void restoreSel(Run* rh, SelSave& s) {
 }
 
 // ------------------------------------------------------------ position param
+// where the picture's action point is, from the object's own position (the muzzle of a gun)
+static void actionPoint(Obj* o, int& dx, int& dy) {
+    dx = dy = 0; const ImgInfo* ii = o->img >= 0 ? gfx::info(o->img) : nullptr; if (!ii) return;
+    dx = (int)lround((ii->ax - ii->hx) * o->scaleX); dy = (int)lround((ii->ay - ii->hy) * o->scaleY);
+}
+// one of the directions of a 32-bit direction mask
+static int maskDir(Run* rh, int mask) {
+    std::vector<int> v; for (int k = 0; k < 32; k++) if ((uint32_t)mask >> k & 1) v.push_back(k);
+    return v.empty() ? 0 : v.size() == 1 ? v[0] : v[rh->random((int)v.size())];
+}
 static bool readPosition(Run* rh, Param& p, int& x, int& y, int& layer, int& dir) {
     x = p.posX; y = p.posY; layer = p.posLayer; dir = p.posDir;
     if (p.posParent != -1) {
@@ -40,7 +50,10 @@ static bool readPosition(Run* rh, Param& p, int& x, int& y, int& layer, int& dir
         if (!par) return false;
         x += par->x; y += par->y;
         if (layer == -1 || true) layer = par->layer;
-        if (p.posFlags & 2) dir = par->rcDir;
+        if (p.posFlags & 2) {
+            dir = par->rcDir;
+            if (gWorld) { int ax, ay; actionPoint(par, ax, ay); x += ax; y += ay; }
+        }
     }
     if (layer < 0) layer = 0;
     return true;
@@ -499,8 +512,9 @@ void Run::execAction(Evt& a) {
         case 29: case 30: {   // shoot an object in the shooter's direction / toward a position
             Param& p = a.p[0]; int x, y, l, d;
             int px = p.posX, py = p.posY; x = o->x + px; y = o->y + py; l = o->layer; (void)d;
+            if (gWorld && (p.posFlags & 2)) { int ax, ay; actionPoint(o, ax, ay); x += ax; y += ay; }
             Obj* b = createObject(p.cdpOi, x, y, l, p.cdpHFII); if (!b) return;
-            b->rcDir = o->rcDir;
+            b->rcDir = gWorld && hi == 29 && !(p.posFlags & 4) ? maskDir(this, p.posDir) : o->rcDir;   // own direction, or the shooter's (flag 4)
             if (hi == 30 && a.p.size() > 1) { int tx, ty, tl, td; if (readPosition(this, a.p[1], tx, ty, tl, td)) { double ang = atan2(-(double)(ty - y), (double)(tx - x)); int dd = (int)lround(ang * 16.0 / M_PI); b->rcDir = ((dd % 32) + 32) % 32; } } static MoveDef shot; shot.type = 4; shot.moveAtStart = 1; shot.mbSpeed = p.shootSpeed; shot.mbDecelerate = 0; shot.dirAtStart = 0;
             b->mv = &shot; b->mvType = 4; b->ballSpeed = p.shootSpeed << 8; b->rcSpeed = p.shootSpeed; b->mvStopped = false;
             if (b->oil && b->oil->selStamp == evtCount) b->oil->sel.push_back(b); else setSelection(p.cdpOi, {b});
@@ -548,7 +562,10 @@ void Run::execAction(Evt& a) {
             return;
         }
         case 61: { int l = evalInt(a.p[0]) - 1; if (l >= 0 && l < (int)fr->layers.size()) { o->layer = l; o->z = ++zCounter; } return; }
-        case 63: { int v = a.p[0].hasExp ? evalInt(a.p[0]) : a.p[0].s1; o->effect = v; o->ink = (o->ink & ~0xFF) | (v & 0xFF); return; }
+        case 63: if (gWorld && !a.p.empty() && !a.p[0].hasExp && !a.p[0].str.empty()) {   // effect by name
+            const std::string e = lower(a.p[0].str); int v = e == "add" ? 9 : e == "invert" ? 2 : e == "mono" ? 11 : e == "sub" ? 10 : 0;
+            o->effect = v; o->ink = (o->ink & ~0xFF) | v; return; }
+        { int v = a.p[0].hasExp ? evalInt(a.p[0]) : a.p[0].s1; o->effect = v; o->ink = (o->ink & ~0xFF) | (v & 0xFF); return; }
         case 65: { int v = evalInt(a.p[0]); o->blend = std::max(0, std::min(255, v)); return; }
         case 76: {  // for each
             int id = a.p[0].s1;

@@ -9,6 +9,7 @@ bool init(int appW, int appH, int screenW, int screenH);
 void shutdown();
 void worldMemory();
 const ImgInfo* info(int handle);
+enum { FX_INVERT = 1 << 18, FX_MONO = 1 << 19 };   // added to a picture's handle: its negative / grey copy
 int makeImage(int w, int h, const uint8_t* rgba);   // a picture made by the port, drawn like any other
 void begin(int bgColor);
 void end();

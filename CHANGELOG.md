@@ -6,6 +6,9 @@
 - Smoother battles, most of all the first one: pictures are read in the background, and the party's animations are ready before the battle starts
 - Jumpscare shows its swirl over every enemy; other effects also appear on everyone they hit
 - Foxy Fighters: the game no longer gets stuck before Souldozer with only pink enemies appearing (issue #2)
+- Shots leave from the gun and fly where they should: Freddy in Space, enemies and Souldozer in Foxy Fighters
+- Glitched world enemies have their negative colors; enemies flash when hit in the minigames
+- Party select: a tap counts even while another finger rests on the screen
 - Party select: a character's preview starts at once the first time you pick it
 - Pause menu: SHOW FPS on/off (top-left corner)
 - Token count sits inside its box in the shops

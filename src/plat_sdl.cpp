@@ -126,6 +126,7 @@ static const int CUSTOM_BASE = 1 << 20;
 static std::vector<ImgInfo> cinfos; static std::vector<SDL_Texture*> ctexs;
 const ImgInfo* info(int h) {
     if (h >= CUSTOM_BASE) { h -= CUSTOM_BASE; return h < (int)cinfos.size() ? &cinfos[h] : nullptr; }
+    if (h >= 0) h &= FX_INVERT - 1;
     if (h < 0 || h >= (int)infos.size() || infos[h].sz == 0) return nullptr; return &infos[h];
 }
 int makeImage(int w, int h, const uint8_t* rgba) {
@@ -227,6 +228,17 @@ static std::vector<uint8_t>& makeMask(int h, const ImgInfo& ii, const std::vecto
 static SDL_Texture* makeTex(int h, std::vector<uint8_t>& b) {
     const ImgInfo* ii = info(h); if (!ii) return nullptr;
     int stride = (ii->tw + 7) & ~7;
+    if (const int fx = h & (FX_INVERT | FX_MONO)) {   // negative or grey copy of a picture
+        if (ii->tf == 1) for (size_t q = 0; q + 3 < b.size(); q += 4) {
+            if (fx == FX_INVERT) for (int c = 0; c < 3; c++) b[q + c] ^= 255;
+            else { uint8_t g = (uint8_t)((b[q] * 77 + b[q + 1] * 150 + b[q + 2] * 29) >> 8); b[q] = b[q + 1] = b[q + 2] = g; }
+        } else if (ii->tf == 2) for (size_t q = 0; q + 1 < b.size(); q += 2) {
+            uint16_t v = (uint16_t)(b[q] | b[q + 1] << 8);
+            if (fx == FX_INVERT) v ^= 0xFFF0;
+            else { int g = ((v >> 12) * 77 + (v >> 8 & 15) * 150 + (v >> 4 & 15) * 29) >> 8; v = (uint16_t)(g << 12 | g << 8 | g << 4 | (v & 15)); }
+            b[q] = v & 255; b[q + 1] = v >> 8;
+        }
+    }
     Uint32 fmt = ii->tf == 1 ? SDL_PIXELFORMAT_ABGR8888 : (ii->tf == 2 ? SDL_PIXELFORMAT_RGBA4444 : SDL_PIXELFORMAT_RGB565);
     int bpp = ii->tf == 1 ? 4 : 2;
     SDL_Texture* t = SDL_CreateTexture(ren, fmt, SDL_TEXTUREACCESS_STATIC, stride, ii->th);
@@ -815,6 +827,7 @@ bool soundPlaying(int s) { for (auto& c : ch) if (c.sound == s && c.v) return tr
 namespace plat {
 static std::vector<Touch> tch;
 static std::vector<int> newT, endT;
+static bool tapAny = false;   // party select: every new touch is a tap, also while another finger rests on the screen
 static int mx = 0, my = 0; static bool mdown = false, mclick = false, quitReq = false;
 static bool vk[256];
 static SDL_GameController* pad = nullptr;
@@ -896,7 +909,7 @@ static void touchDown(int id, float x, float y) {
     for (auto& t : tch) if (t.id == id) return;
     lastPos[id] = {x, y};
     tch.push_back({id, x, y, true}); newT.push_back(id);
-    if (tch.size() == 1) { mx = (int)x; my = (int)y; mdown = true; mclick = true; }
+    if (tch.size() == 1 || tapAny) { mx = (int)x; my = (int)y; mdown = true; mclick = true; }
 }
 static void touchMove(int id, float x, float y) {
     lastPos[id] = {x, y};
@@ -2225,11 +2238,14 @@ static void drawFps() {
     gfx::text(uiFont(14, true), t, 5, 0, 200, 20, fps >= 50 ? 0x60FF60 : fps >= 30 ? 0xFFE060 : 0xFF6060, 4, 255);
 }
 // ask for the pictures this object's animation shows next
+static int fxOf(Obj* o) { int k = o->ink & 0xFF; return !gWorld || !o->effect ? 0 : k == 2 ? gfx::FX_INVERT : k == 11 ? gfx::FX_MONO : 0; }
 static void streamAhead(Obj* o) {
     AnimDir* ad = o->raAnimDirOffset;
     if (!gfx::streaming() || !o->hasAnim || !ad || ad->frames.size() < 2 || o->raAnimNumberOfFrame == 0) return;
     int n = (int)ad->frames.size(), f = std::min(std::max(0, o->raAnimFrame), n - 1);
     if (o->streamDir != ad) { o->streamDir = ad; gfx::want(ad->frames.data() + f, n - f, false); if (f) gfx::want(ad->frames.data(), f, false); }
+    const int fx = fxOf(o);
+    if (fx) { int f8[8]; int m = std::min(n, 8); for (int k = 0; k < m; k++) f8[k] = ad->frames[(f + k) % n] + fx; gfx::want(f8, m, true); return; }
     int next[4]; for (int k = 0; k < 4; k++) next[k] = f + 1 + k < n ? ad->frames[f + 1 + k] : ad->frames[(f + 1 + k) % n];
     gfx::want(next, 4, true);
 }
@@ -2336,7 +2352,7 @@ void Run::draw() {
                 case 2: case 44:
                     if (gWorld && (plat::optHideStick || ENVC("FNAF_HIDESTICK")) && isStickPart(o)) break;   // hidden on-screen joystick: still touchable
                     if (o->img >= 0) {
-                        int img = o->img;
+                        int img = o->img + fxOf(o);
                         extern bool gInBattle;
                         if (gWorld && gInBattle) streamAhead(o);   // also what is about to slide in from the side
                         if (const ImgInfo* ii = gfx::info(o->img)) {   // skip pictures that are entirely off screen
@@ -2553,6 +2569,7 @@ int main(int argc, char** argv) {
     int frameMs = 1000 / std::max(1, app->frameRate);
     int maxMs = ENVC("FNAF_RUNMS") ? atoi(ENVC("FNAF_RUNMS")) : -1;
     while (!rh->quit) {
+        plat::tapAny = gWorld && rh->frameIndex == 4;
         plat::pollInput();
         if (plat::quitRequested()) break;
         int64_t dt;
