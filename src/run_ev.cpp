@@ -598,6 +598,13 @@ void Run::callActions(int gi) {
     actionOn = true;
     std::vector<bool> isObjAct(g.a.size());
     std::map<size_t, std::vector<Obj*>> createAt;
+    // Objects made by this event, with the number of the action that made them. An action that stands before it must
+    // not reach them when the list is repeated: "destroy the old box, create a new one" destroyed the new one too.
+    std::map<Obj*, size_t> born;
+    auto run = [&](Evt& a, size_t i) {
+        size_t n = objects.size(); execAction(a);
+        for (size_t q = n; q < objects.size(); q++) born.emplace(objects[q], i);
+    };
     for (size_t i = 0; i < g.a.size(); i++) { short lo = (short)(g.a[i].code & 0xFFFF); isObjAct[i] = lo >= 0; }
     for (int k = 0; ; k++) {
         bool any = false;
@@ -617,11 +624,11 @@ void Run::callActions(int gi) {
                         }
                     }
                     auto& ps = createAt[i];
-                    if (k < (int)ps.size()) { if (!ps[k]->dead) { actObj = ps[k]; actOil = ps[k]->oil; actionLoopIdx = k; execAction(a); } any = true; }
-                    else if (k == 0) { actObj = nullptr; actOil = nullptr; actionLoopIdx = 0; execAction(a); }
+                    if (k < (int)ps.size()) { if (!ps[k]->dead) { actObj = ps[k]; actOil = ps[k]->oil; actionLoopIdx = k; run(a, i); } any = true; }
+                    else if (k == 0) { actObj = nullptr; actOil = nullptr; actionLoopIdx = 0; run(a, i); }
                     continue;
                 }
-                if (k == 0) { actObj = nullptr; actOil = nullptr; actionLoopIdx = 0; execAction(a); }
+                if (k == 0) { actObj = nullptr; actOil = nullptr; actionLoopIdx = 0; run(a, i); }
                 continue;
             }
             std::vector<OIL*> ls; collectOils(a.oi, ls);
@@ -630,8 +637,9 @@ void Run::callActions(int gi) {
             if (k < (int)list.size()) {
                 Obj* o = list[k];
                 if (o->dead && a.code != CODE(2, 24)) { any = true; continue; }
+                if (!born.empty()) { auto b = born.find(o); if (b != born.end() && b->second > i) { any = true; continue; } }
                 actObj = o; actOil = o->oil; actionLoopIdx = k;
-                execAction(a);
+                run(a, i);
                 any = true;
             }
         }

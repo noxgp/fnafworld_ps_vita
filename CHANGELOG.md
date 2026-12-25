@@ -5,6 +5,7 @@
 - Switching PC animations on or off in the pause menu takes effect at once, in battles and on the map (characters no longer freeze)
 - Smoother battles, most of all the first one: pictures are read in the background, and the party's animations are ready before the battle starts
 - Jumpscare shows its swirl over every enemy; other effects also appear on everyone they hit
+- Foxy Fighters: the game no longer gets stuck before Souldozer with only pink enemies appearing (issue #2)
 - Party select: a character's preview starts at once the first time you pick it
 - Pause menu: SHOW FPS on/off (top-left corner)
 - Token count sits inside its box in the shops
