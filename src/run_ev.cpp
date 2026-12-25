@@ -43,6 +43,15 @@ static int maskDir(Run* rh, int mask) {
     std::vector<int> v; for (int k = 0; k < 32; k++) if ((uint32_t)mask >> k & 1) v.push_back(k);
     return v.empty() ? 0 : v.size() == 1 ? v[0] : v[rh->random((int)v.size())];
 }
+// Moving an object that follows a path takes the path along with it (CMovePath.setXPosition), otherwise the next step
+// puts the object back where the path was
+static void placeObj(Obj* o, int x, int y) {
+    if (gWorld && o->mv && o->mv->type == 5) {
+        int dx = x - o->x, dy = y - o->y;
+        o->mtXO += dx; o->mtXD += dx; o->mtXS += dx; o->mtYO += dy; o->mtYD += dy; o->mtYS += dy;
+    }
+    o->x = x; o->y = y;
+}
 static bool readPosition(Run* rh, Param& p, int& x, int& y, int& layer, int& dir) {
     x = p.posX; y = p.posY; layer = p.posLayer; dir = p.posDir;
     if (p.posParent != -1) {
@@ -476,9 +485,9 @@ void Run::execAction(Evt& a) {
     if (!o) return;
     switch (hi) {
         case 0: return;
-        case 1: { int x, y, l, d; if (readPosition(this, a.p[0], x, y, l, d)) { o->x = x; o->y = y; } return; }
-        case 2: o->x = evalInt(a.p[0]); return;
-        case 3: o->y = evalInt(a.p[0]); return;
+        case 1: { int x, y, l, d; if (readPosition(this, a.p[0], x, y, l, d)) placeObj(o, x, y); return; }
+        case 2: placeObj(o, evalInt(a.p[0]), o->y); return;
+        case 3: placeObj(o, o->x, evalInt(a.p[0])); return;
         case 4:
             if (o->mv && o->mv->type == 4) { if (!o->ballStop) { o->ballStop = o->rcSpeed | 0x8000; o->rcSpeed = 0; o->ballSpeed = 0; } return; }
             if (o->mv && o->mv->type == 5) pathStop(o); o->mvStopped = true; o->rcSpeed = 0; return;
@@ -492,7 +501,9 @@ void Run::execAction(Evt& a) {
         case 14: { int x, y, l, d; if (readPosition(this, a.p[0], x, y, l, d)) { double ang = atan2(-(double)(y - o->y), (double)(x - o->x)); int dd = (int)lround(ang * 16.0 / M_PI); o->rcDir = ((dd % 32) + 32) % 32; updateAnim(o, false); } return; }
         case 15: o->raAnimStopped = true; return;
         case 16: o->raAnimStopped = false; return;
-        case 17: { int an = a.p[0].hasExp ? evalInt(a.p[0]) : a.p[0].s1; if (o->hasAnim) setAnimForced(this, o, an); return; }
+        case 17: { int an = a.p[0].hasExp ? evalInt(a.p[0]) : a.p[0].s1;
+            if (gWorld && frameIndex == 35 && plat::crouch && an == 0 && o->def->name == "Active") an = 13;   // Freddy in Space: crouching
+            if (o->hasAnim) setAnimForced(this, o, an); return; }
         case 18: if (o->hasAnim) { o->raAnimForced = 0; updateAnim(o, false); } return;
         case 19: { int sp = a.p[0].hasExp ? evalInt(a.p[0]) : a.p[0].s1; sp = std::max(0, std::min(100, sp)); o->raAnimSpeedForced = sp + 1; updateAnim(o, false); return; }
         case 20: if (o->hasAnim) { o->raAnimSpeedForced = 0; updateAnim(o, false); } return;
@@ -689,8 +700,18 @@ void Run::callActions(int gi) {
     }
 }
 
+// Freddy in Space, Square pressed: one shot of the present gun power, without waiting for the timer
+void Run::fireGun() {
+    for (int gi : fireGroups) {
+        Group& g = fr->groups[gi];
+        curGroup = &g; curGroupIndex = gi; evtCount++;
+        bool ok = true; for (auto& c : g.c) if (c.code != CODE(-4, -8) && !evalCond(c, false)) { ok = false; break; }
+        if (ok) { callActions(gi); return; }
+    }
+}
 bool Run::evalGroup(int gi) {
     Group& g = fr->groups[gi];
+    if (!fireGroups.empty() && plat::spaceManual && !plat::fireHeld && std::find(fireGroups.begin(), fireGroups.end(), gi) != fireGroups.end()) return false;
     if (g.flags & 0x4000) return false;
     if (g.c.empty()) return false;
     curGroup = &g; curGroupIndex = gi;

@@ -173,6 +173,8 @@ struct Run {
     OIL* getOil(short oi);
     void collectOils(short oi, std::vector<OIL*>& out);
     Obj* createObject(short oi, int x, int y, int layer, short hfii);
+    std::vector<int> fireGroups;   // Freddy in Space: the events that fire the gun
+    void fireGun();
     void destroyObject(Obj* o);
     void flushDestroyed();
     int  random(int n);

@@ -9,6 +9,7 @@ Writes <out>/game/ with:
     images.pak    all images in GPU texture formats
     snd/sNNNN.ogg all sounds as Ogg Vorbis
     pcanim.map    with --pc: the PC version's extra animation frames (pictures go into images.pak)
+    pctext.map    with --pc: the PC version's dialogue (8-bit Fredbear, endings)
 
 With --vpk, also writes <out>/FNaFWorld_Vita_full.vpk: the given VPK with the data inside
 (installed to app0:data/). Keep that file for yourself: it contains the game's files.
@@ -227,6 +228,27 @@ def pc_anims(exe_path, first):
     return extra, b'FWPM' + struct.pack('<HH', 1, len(objs)) + bytes(body)
 
 
+# 8-bit Fredbear's and the endings' dialogue: Android frame number (from 0) -> name of the PC frame
+PC_TEXT = {20: 'ending 1', 21: 'ending 2', 26: 'cinematic'}
+
+
+def pc_texts(exe_path):
+    """pctext.map: "FWPT", u16 version 1, u16 frames; per frame: u8 Android frame, u16 texts, each u16 length + UTF-8."""
+    import pcanim
+    exe = pcanim.Exe(exe_path); exe.setup_key()
+    ev = exe.frame_events(set(PC_TEXT.values()))
+    body, n, frames = bytearray(), 0, 0
+    for fr, name in sorted(PC_TEXT.items()):
+        if name not in ev:
+            continue
+        t = pcanim.dialogue(ev[name]); n += len(t); frames += 1
+        body += struct.pack('<BH', fr, len(t))
+        for s in t:
+            b = s.encode('utf-8'); body += struct.pack('<H', len(b)) + b
+    print('  %d lines of dialogue from the PC version' % n)
+    return b'FWPT' + struct.pack('<HH', 1, frames) + bytes(body)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('apk')
@@ -257,12 +279,16 @@ def main():
     kyso = kyso_images(d, oi_pos)
     extra = []
     pcmap = os.path.join(game, 'pcanim.map')
-    if os.path.exists(pcmap):
-        os.remove(pcmap)
+    pctext = os.path.join(game, 'pctext.map')
+    for old in (pcmap, pctext):
+        if os.path.exists(old):
+            os.remove(old)
     if args.pc:
         extra, blob = pc_anims(args.pc, struct.unpack_from('<H', d, img_pos)[0])
         with open(pcmap, 'wb') as f:
             f.write(blob)
+        with open(pctext, 'wb') as f:
+            f.write(pc_texts(args.pc))
     n, size = build_pak(d, img_pos, kyso, os.path.join(game, 'images.pak'), extra)
     print('  %d images, %.0f MB' % (n, size / 1e6))
 

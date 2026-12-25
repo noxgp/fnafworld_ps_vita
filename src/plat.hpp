@@ -9,6 +9,8 @@ bool init(int appW, int appH, int screenW, int screenH);
 void shutdown();
 void worldMemory();
 const ImgInfo* info(int handle);
+void warp(int effect, int dir, float zoom, int waves, int pdir);   // 0 panorama, 1 perspective, 2 sine waves
+void imageSnap(int handle, float x, float y, int opacity, bool additive);   // scenery: edges on whole screen pixels
 enum { FX_INVERT = 1 << 18, FX_MONO = 1 << 19 };   // added to a picture's handle: its negative / grey copy
 int makeImage(int w, int h, const uint8_t* rgba);   // a picture made by the port, drawn like any other
 void begin(int bgColor);
@@ -58,7 +60,8 @@ bool soundPlaying(int sound);
 }
 
 namespace plat {
-extern int optCamMap, optStick, optMenuSnd, optCredit, optLoadIcon, optCRT, optPcAnim, optAuto, optSkip, optFast, optHpBar, optHideStick, optFps;   // Extra Options
+extern int optCamMap, optStick, optMenuSnd, optCredit, optLoadIcon, optCRT, optPcAnim, optAuto, optSkip, optFast, optHpBar, optHideStick, optFps, optPcFx;
+extern bool crouch, spaceManual, fireHeld;   // Freddy in Space: Down is held / the player fires with Square, no automatic fire   // Extra Options
 struct Touch { int id; float x, y; bool down; };
 void pollInput();
 bool quitRequested();

@@ -476,6 +476,41 @@ void panorama(float fB) {
     rtCur = dst;
 }
 
+// The PC version's screen effects: every 4-pixel strip of the picture drawn so far is enlarged around its middle
+void warp(int effect, int dir, float zoom, int waves, int pdir) {
+    if (rtCur < 0) return;
+    int src = rtCur, dst = 1 - rtCur;
+    SDL_SetRenderTarget(ren, rt[dst]);
+    SDL_RenderSetScale(ren, 1, 1);
+    SDL_SetTextureBlendMode(rt[src], SDL_BLENDMODE_NONE);
+    const int strip = 4, len = dir ? SH : VW, across = dir ? VW : SH;
+    const float D = dir ? (float)AW : (float)AH;   // the size that is stretched, in game pixels
+    for (int p = 0; p < len; p += strip) {
+        float t = (p + strip * 0.5f) / len, m = 1;
+        if (effect == 0) m = D / std::max(1.0f, sinf(t * 3.14159f) * zoom + D - zoom);
+        else if (effect == 1) m = 1 + zoom / D * (pdir ? 1 - t : t);
+        else m = (sinf(t * waves * 6.28318f) * zoom + D + zoom) / D;
+        m = std::min(m, 12.0f);
+        float size = across * m, at = (across - size) * 0.5f;
+        SDL_Rect s = dir ? SDL_Rect{0, p, VW, strip} : SDL_Rect{p, 0, strip, SH};
+        SDL_FRect d = dir ? SDL_FRect{at, (float)p, size, (float)strip} : SDL_FRect{(float)p, at, (float)strip, size};
+        SDL_RenderCopyF(ren, rt[src], &s, &d);
+    }
+    SDL_RenderSetScale(ren, scx, scy);
+    rtCur = dst;
+}
+void imageSnap(int h, float x, float y, int opacity, bool additive) {
+    if (opacity <= 0) return;
+    const ImgInfo* ii = info(h); if (!ii) return;
+    SDL_Texture* t = tex(h); if (!t) return;
+    float x0 = roundf((x - ii->hx) * scx) / scx, y0 = roundf((y - ii->hy) * scy) / scy;
+    float x1 = roundf((x - ii->hx + ii->w) * scx) / scx, y1 = roundf((y - ii->hy + ii->h) * scy) / scy;
+    SDL_Rect s = {0, 0, ii->tw, ii->th}; SDL_FRect d = {x0, y0, x1 - x0, y1 - y0};
+    SDL_SetTextureAlphaMod(t, (Uint8)std::min(255, opacity)); SDL_SetTextureColorMod(t, 255, 255, 255);
+    SDL_SetTextureBlendMode(t, additive ? SDL_BLENDMODE_ADD : (ii->tf == 3 && opacity >= 255) ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND);
+    SDL_RenderCopyF(ren, t, &s, &d);
+}
+
 void image(int h, float x, float y, float sx, float sy, float angle, int opacity, uint32_t rgb, bool additive) {
     if (opacity <= 0 || sx == 0 || sy == 0) return;
     const ImgInfo* ii = info(h); if (!ii) return;
@@ -827,6 +862,7 @@ bool soundPlaying(int s) { for (auto& c : ch) if (c.sound == s && c.v) return tr
 namespace plat {
 static std::vector<Touch> tch;
 static std::vector<int> newT, endT;
+bool crouch = false, spaceManual = false, fireHeld = false;
 static bool tapAny = false;   // party select: every new touch is a tap, also while another finger rests on the screen
 static int mx = 0, my = 0; static bool mdown = false, mclick = false, quitReq = false;
 static bool vk[256];
@@ -851,9 +887,9 @@ int bindCustom[A_COUNT];
 // Extra Options (things the Android release doesn't have): camera arrows follow the map (1) or cycle (0),
 // right-stick cursor, menu blips, title-screen credit, loading icon
 #ifdef VITA_OPTIONS_LOCKED
-int optCamMap = 1, optStick = 1, optMenuSnd = 1, optCredit = 1, optLoadIcon = 1, optCRT = 0, optPcAnim = 1, optAuto = 0, optSkip = 1, optFast = 0, optHpBar = 0, optHideStick = 0, optFps = 0;
+int optCamMap = 1, optStick = 1, optMenuSnd = 1, optCredit = 1, optLoadIcon = 1, optCRT = 0, optPcAnim = 1, optAuto = 0, optSkip = 1, optFast = 0, optHpBar = 0, optHideStick = 0, optFps = 0, optPcFx = 1;
 #else
-int optCamMap = 1, optStick = 1, optMenuSnd = 1, optCredit = 1, optLoadIcon = 1, optCRT = 0, optPcAnim = 1, optAuto = 0, optSkip = 1, optFast = 0, optHpBar = 1, optHideStick = 0, optFps = 0;
+int optCamMap = 1, optStick = 1, optMenuSnd = 1, optCredit = 1, optLoadIcon = 1, optCRT = 0, optPcAnim = 1, optAuto = 0, optSkip = 1, optFast = 0, optHpBar = 1, optHideStick = 0, optFps = 0, optPcFx = 1;
 #endif
 static bool physBtn(const PadState& p, int b) {
     switch (b) { case 0: return p.cross; case 1: return p.circle; case 2: return p.square; case 3: return p.triangle;
@@ -868,8 +904,8 @@ void loadBindings() {
     FILE* f = fopen(bindFile().c_str(), "r"); if (!f) return;
     int p = 0; if (fscanf(f, "preset %d", &p) == 1) bindPreset = p ? 1 : 0;
     for (int i = 0; i < A_COUNT; i++) { int b; if (fscanf(f, " %d", &b) != 1) break; bindCustom[i] = (b >= -1 && b < 7) ? b : kClassic[i]; }
-    int e[13];
-    int n = fscanf(f, " extra %d %d %d %d %d %d %d %d %d %d %d %d %d", &e[0], &e[1], &e[2], &e[3], &e[4], &e[5], &e[6], &e[7], &e[8], &e[9], &e[10], &e[11], &e[12]);
+    int e[14];
+    int n = fscanf(f, " extra %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &e[0], &e[1], &e[2], &e[3], &e[4], &e[5], &e[6], &e[7], &e[8], &e[9], &e[10], &e[11], &e[12], &e[13]);
     if (n >= 5) { optCamMap = !!e[0]; optStick = !!e[1]; optMenuSnd = !!e[2]; optCredit = !!e[3]; optLoadIcon = !!e[4]; }
     if (n >= 6) optCRT = !!e[5];
     if (n >= 7) optPcAnim = !!e[6];
@@ -879,6 +915,7 @@ void loadBindings() {
     if (n >= 11) optHpBar = !!e[10];
     if (n >= 12) optHideStick = !!e[11];
     if (n >= 13) optFps = !!e[12];
+    if (n >= 14) optPcFx = !!e[13];
 #ifdef VITA_OPTIONS_LOCKED
     optAuto = 0; optFast = 0; optHpBar = 0; optSkip = 1; optLoadIcon = 1; optCredit = 1;
 #endif
@@ -888,7 +925,7 @@ void saveBindings() {
     FILE* f = fopen(bindFile().c_str(), "w"); if (!f) return;
     fprintf(f, "preset %d\n", bindPreset);
     for (int i = 0; i < A_COUNT; i++) fprintf(f, "%d ", bindCustom[i]);
-    fprintf(f, "\nextra %d %d %d %d %d %d %d %d %d %d %d %d %d\n", optCamMap, optStick, optMenuSnd, optCredit, optLoadIcon, optCRT, optPcAnim, optAuto, optSkip, optFast, optHpBar, optHideStick, optFps); fclose(f);
+    fprintf(f, "\nextra %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", optCamMap, optStick, optMenuSnd, optCredit, optLoadIcon, optCRT, optPcAnim, optAuto, optSkip, optFast, optHpBar, optHideStick, optFps, optPcFx); fclose(f);
 }
 static int AW = 1024, AH = 768;
 const std::vector<Touch>& touches() { return tch; }
@@ -1183,6 +1220,13 @@ static void worldControls(Run* rh) {
         Obj* jb = findObj(rh, "dir keypad 2", false); float jx = 0, jy = 0;
         bool held = pad_.cross && jb && objScreenCenter(rh, jb, jx, jy);
         holdAt(-17, jx, jy, held);
+        if (rh->frameIndex == 35) {   // Square fires (hold it for steady fire), Down crouches
+            if (rh->loopCount <= 2) spaceManual = false;
+            fireHeld = pad_.square;
+            crouch = pad_.down && !pad_.left && !pad_.right;
+            if (crouch) gPadArrows = 0;
+            if (pressed(&PadState::square)) { spaceManual = true; rh->fireGun(); }
+        }
         if (!pad_.cross && prevPad.cross && counterOf(rh, "spring 2") == 0)
             if (Obj* up = findObj(rh, "going up", false)) if (up->cval.getInt() > 18) up->cval = Value(18);
         return;
@@ -1647,6 +1691,7 @@ static std::vector<std::string> pzItems() {
 #ifdef VITA_OPTIONS_LOCKED
     // v1.x: two quick switches here; the full Vita Options come in v2.0
     if (gWorld && havePcAnims()) v.push_back(plat::optPcAnim ? "PC ANIMS  ON" : "PC ANIMS  OFF");
+    if (gWorld) v.push_back(plat::optPcFx ? "PC EFFECTS  ON" : "PC EFFECTS  OFF");
     if (gWorld) v.push_back(plat::optHideStick ? "JOYSTICK  OFF" : "JOYSTICK  ON");
 #else
     if (gWorld) v.push_back("VITA OPTIONS");
@@ -1656,6 +1701,7 @@ static std::vector<std::string> pzItems() {
 }
 static int pzY(Run* rh, int k, int n) {   // centre line of item k, in game pixels
     const float sy = rh->app->h / 768.f;
+    if (n >= 6) return (int)((305 + k * 62) * sy);
     if (n >= 5) return (int)((320 + k * 72) * sy);
     return n <= 2 ? (int)((380 + k * 100) * sy) : (int)((350 + k * 90) * sy);
 }
@@ -2167,6 +2213,12 @@ static void drawVitaUI(Run* rh) {
     gfx::text(uiFont(14, false), "✕ change   ○ back", 0, H - 18, W, 18, 0x9A9A9A, 1 | 4, 255);
 }
 
+// Map screen without the on-screen joystick: PARTY / CHIPS / BYTES / SAVE go to the bottom-left corner, as on the PC
+static void pcLayout(Run* rh) {
+    if (!gWorld || rh->frameIndex != 5) return;
+    static const struct { const char* n; int ax, ay, px, py; } M[] = {{"party", 313, 24, 68, 455}, {"chips", 428, 24, 183, 455}, {"chips 2", 542, 24, 297, 455}, {"save", 657, 24, 412, 455}};
+    for (auto& m : M) for (Obj* o : rh->objects) if (o->type == 2 && !o->dead && o->def->name == m.n) { o->x = plat::optHideStick ? m.px : m.ax; o->y = plat::optHideStick ? m.py : m.ay; }
+}
 static bool pauseMenu(Run* rh) {
     using namespace plat;
     if (vo.open) return vitaMenu(rh);
@@ -2182,7 +2234,7 @@ static bool pauseMenu(Run* rh) {
     if (pr(&PadState::up)) pz.sel = (pz.sel + n - 1) % n;
     if (pr(&PadState::down)) pz.sel = (pz.sel + 1) % n;
     int pick = -1;
-    const float sy = rh->app->h / 768.f, sx = rh->app->w / 1024.f, half = (n <= 2 ? 40 : 36) * sy;
+    const float sy = rh->app->h / 768.f, sx = rh->app->w / 1024.f, half = (n <= 2 ? 40 : n >= 6 ? 31 : 36) * sy;
     for (int id : newTouches()) for (auto& t : touches()) if (t.id == id)
         for (int k = 0; k < n; k++) if (t.y >= pzY(rh, k, n) - half && t.y < pzY(rh, k, n) + half && t.x >= 200 * sx && t.x < 824 * sx) { pz.sel = k; pick = k; }
     if (pr(&PadState::cross)) pick = pz.sel;
@@ -2194,7 +2246,8 @@ static bool pauseMenu(Run* rh) {
     else if (pick > 0 && items[pick].rfind("PC ANIMS", 0) == 0) {   // switch the pictures, restart each object's current animation cleanly
         optPcAnim ^= 1; switchPcAnims(rh); saveBindings();
     }
-    else if (pick > 0 && items[pick].rfind("JOYSTICK", 0) == 0) { optHideStick ^= 1; saveBindings(); }
+    else if (pick > 0 && items[pick].rfind("PC EFFECTS", 0) == 0) { optPcFx ^= 1; saveBindings(); }
+    else if (pick > 0 && items[pick].rfind("JOYSTICK", 0) == 0) { optHideStick ^= 1; saveBindings(); pcLayout(rh); }
 #else
     else if (pick > 0 && items[pick] == "VITA OPTIONS") vitaOptionsOpen(rh, true);   // FNaF World: Vita Options over the pause menu
 #endif
@@ -2287,6 +2340,40 @@ static void streamParty(Run* rh) {
     }
 }
 
+// The PC version's screen effects (its "Perspective" objects, which the Android version left out): what the frame
+// shows now, and the layer before which each one is applied
+struct Warp { int layer, effect, dir; float zoom; int waves, pdir; };
+static std::vector<Warp> pcWarps(Run* rh) {
+    std::vector<Warp> w; if (!gWorld || !plat::optPcFx) return w;
+    auto val = [&](const char* n, int k, double def) { Obj* o = findObj(rh, n, false); Value* v = o ? rh->objValue(o, k) : nullptr; return v ? v->getDouble() : def; };
+    switch (rh->frameIndex) {
+        case 5:   // the map: tilted; the glitched world: one of five, picked by the game
+            if (counterOf(rh, "battle") != 0) break;
+            if (counterOf(rh, "area") != 26) { w.push_back({4, 1, 1, 100, 0, 0}); break; }
+            switch ((int)val("in", 4, 0)) {
+                case 1: w.push_back({4, 0, 0, 600, 0, 0}); break;
+                case 2: w.push_back({4, 1, 1, 900, 0, 1}); break;
+                case 3: w.push_back({4, 2, 0, 100, 5, 0}); break;
+                case 4: w.push_back({4, 2, 1, 100, 5, 0}); break;
+                case 5: w.push_back({4, 0, 1, 600, 0, 0}); break;
+            }
+            break;
+        case 8: w.push_back({3, 0, 0, 400, 0, 0}); break;    // the tunnels under the map
+        case 10: w.push_back({3, 2, 0, 50, 3, 0}); break;
+        case 11: w.push_back({3, 0, 1, 400, 0, 0}); break;
+        case 35:   // Freddy in Space
+            if (counterOf(rh, "area") == 2) { w.push_back({4, 0, 0, 200, 0, 0}); w.push_back({5, 2, 0, 10, 5, 0}); }
+            w.push_back({7, 0, 0, (float)val("area 3", 0, 75), 0, 0});
+            break;
+        case 38: {   // foxy.exe: bends more the further you walk
+            int a = counterOf(rh, "area");
+            if (a == 3) w.push_back({5, 2, 1, 200, 4, 0});
+            else if (a < 3) w.push_back({5, 0, 0, (float)val("trigger 2", 0, 10), 0, 0});
+            break;
+        }
+    }
+    return w;
+}
 void Run::draw() {
     if (ENVC("FNAF_TEXSTAT")) { static int lastT = 0, lastM = 0; int t = (int)SDL_GetTicks(); if (t - lastT >= 1000) { LOG("texstat f%d uploads/s %d\n", frameIndex, gfx::texMade - lastM); lastT = t; lastM = gfx::texMade; } }
     gfx::begin(fr ? fr->bg : 0);
@@ -2298,6 +2385,9 @@ void Run::draw() {
     Obj* persp = nullptr;
     for (Obj* o : objects) if (o->type == 32 && !o->dead && o->visible && o->shown && o->layer < (int)layerVisible.size() && layerVisible[o->layer]) { persp = o; break; }
     if (persp && !gWorld && !ENVC("FNAF_NOPERSP")) gfx::beginCapture(fr->bg); else persp = nullptr;
+    std::vector<Warp> warps = pcWarps(this);
+    if (!warps.empty()) gfx::beginCapture(fr->bg);
+    auto warpBefore = [&](int layer) { for (auto& w : warps) if (w.layer == layer) { gfx::warp(w.effect, w.dir, w.zoom, w.waves, w.pdir); w.layer = -1; } };
     std::vector<Obj*> sorted(objects.begin(), objects.end());
     std::stable_sort(sorted.begin(), sorted.end(), [](Obj* a, Obj* b) { return a->z < b->z; });
     std::vector<std::vector<Obj*>> byLayer(std::max<size_t>(fr->layers.size(), 1) + 16);   // one pass instead of one per layer
@@ -2307,6 +2397,7 @@ void Run::draw() {
     if (plat::optCRT) for (Obj* o : objects) if (!o->dead && o->def->name == "vjoy_dpad.Active") { crtLayer = o->layer; break; }
     bool crtDone = false;
     for (size_t L = 0; L < fr->layers.size(); L++) {
+        if (!warps.empty()) warpBefore((int)L);
         if ((int)L == crtLayer && !crtDone) { drawCRT(this); crtDone = true; }
         if (L < layerVisible.size() && !layerVisible[L]) continue;
         if (const char* hl = ENVC("FNAF_HIDELAYER")) if (atoi(hl) == (int)L) continue;
@@ -2329,10 +2420,12 @@ void Run::draw() {
                 continue;
             }
             if (b.x - ox >= app->w || b.y - oy >= app->h || b.x - ox + b.w <= 0 || b.y - oy + b.h <= 0) continue;   // off screen
-            if (b.img >= 0) gfx::image(b.img, b.x - ox + (gfx::info(b.img) ? gfx::info(b.img)->hx : 0), b.y - oy + (gfx::info(b.img) ? gfx::info(b.img)->hy : 0), 1, 1, 0, b.alpha, 0xFFFFFF, b.add);
+            if (b.img >= 0 && gWorld) gfx::imageSnap(b.img, b.x - (int)ox + (gfx::info(b.img) ? gfx::info(b.img)->hx : 0), b.y - (int)oy + (gfx::info(b.img) ? gfx::info(b.img)->hy : 0), b.alpha, b.add);
+            else if (b.img >= 0) gfx::image(b.img, b.x - ox + (gfx::info(b.img) ? gfx::info(b.img)->hx : 0), b.y - oy + (gfx::info(b.img) ? gfx::info(b.img)->hy : 0), 1, 1, 0, b.alpha, 0xFFFFFF, b.add);
             else gfx::rect(b.x - (int)ox, b.y - (int)oy, b.w, b.h, b.color, b.alpha);
         }
         for (Obj* o : byLayer[L]) {
+            if (gWorld && !warps.empty() && o->def->name == "dir keypad") warpBefore((int)L + 1);   // the joystick stays straight
             if (o->dead || !o->visible || !o->shown) continue;
             if (ex.open && frameIndex == OPT_FRAME && L == 3) continue;   // Extra Options replaces the Options items
             if (o == persp) {
@@ -2424,6 +2517,7 @@ void Run::draw() {
             }
         }
     }
+    for (auto& w : warps) if (w.layer >= 0) { gfx::warp(w.effect, w.dir, w.zoom, w.waves, w.pdir); w.layer = -1; }   // below no layer at all
     if (!crtDone) drawCRT(this);
     if (frameIndex == OPT_FRAME && !gWorld) drawBindMenu(this);
     drawMenuCursor(this);
@@ -2465,6 +2559,28 @@ static void switchPcAnims(Run* rh) {
         o->raAnimDelta = ad->minSpeed; o->raAnimSpeed = -1; o->streamDir = nullptr;
         o->setImage(ad->frames[o->raAnimFrame]);
     }
+}
+// pctext.map: the PC version's dialogue. The events are the same in both versions, so the texts are matched by order.
+static std::map<int, std::vector<std::string>> gPcText;
+static void loadPcText() {
+    std::vector<uint8_t> m = readFile(data_path("pctext.map"));
+    if (m.size() < 8 || memcmp(m.data(), "FWPT", 4)) return;
+    size_t p = 8; auto u16 = [&]() { int v = p + 1 < m.size() ? m[p] | m[p + 1] << 8 : 0; p += 2; return v; };
+    for (int n = m[6] | m[7] << 8; n > 0 && p < m.size(); n--) {
+        auto& v = gPcText[m[p++]];
+        for (int k = u16(); k > 0 && p < m.size(); k--) { size_t l = u16(); l = std::min(l, m.size() - std::min(p, m.size())); v.emplace_back((const char*)m.data() + p, l); p += l; }
+    }
+}
+void applyPcText(int frame, std::vector<Group>& G) {
+    auto it = gPcText.find(frame); if (it == gPcText.end()) return;
+    std::vector<std::string*> t;
+    for (auto& g : G) for (auto& a : g.a) if (a.code == (88 << 16 | 3) && !a.p.empty() && !a.p[0].exp.toks.empty()) {
+        auto& k = a.p[0].exp.toks; size_t n = k.size(); while (n && k[n - 1].code == 0) n--;
+        if (n == 1 && k[0].code == 262143) t.push_back(&k[0].s);
+    }
+    bool ok = t.size() == it->second.size();
+    if (ok) for (size_t i = 0; i < t.size(); i++) *t[i] = it->second[i];
+    LOG("pctext.map: frame %d, %d texts %s\n", frame, (int)t.size(), ok ? "replaced" : "do not match");
 }
 static int applyPcAnims(App* app) {
     std::vector<uint8_t> m = readFile(data_path("pcanim.map"));
@@ -2554,7 +2670,7 @@ int main(int argc, char** argv) {
     if (!gfx::init(app->w, app->h, 960, 544)) return 1;
     plat::AW = app->w; plat::AH = app->h;
     gfx::setFonts(&app->fonts);
-    if (gWorld) { applyPcAnims(app); setPcAnims(plat::optPcAnim); }
+    if (gWorld) { loadPcText(); applyPcAnims(app); setPcAnims(plat::optPcAnim); }
     if (const char* dc = ENVC("FNAF_DUMPCTR")) for (auto& kv : app->ois) if (kv.second->name == dc) { OIDef* d = kv.second; LOG("ctr %s type=%d dtype=%d flags=%x frames:", dc, d->type, d->dtype, d->dflags); for (int h : d->cframes) LOG(" %d", h); LOG("\n"); }
     bool headless = ENVC("FNAF_HEADLESS") != nullptr;
     if (!headless || ENVC("FNAF_AUDIO")) snd::init(); else snd::initSilent();
@@ -2564,6 +2680,7 @@ int main(int argc, char** argv) {
     Run* rh = new Run();
     rh->init(app);
     rh->startFrame(startFrame);
+    pcLayout(rh);
     uint64_t last = SDL_GetTicks64();
     int64_t simTime = 0;
     int frameMs = 1000 / std::max(1, app->frameRate);
@@ -2624,6 +2741,7 @@ int main(int argc, char** argv) {
             LOG("-> frame %d\n", nf);
             if (gWorld) gfx::streamClear();
             rh->startFrame(nf);
+            pcLayout(rh);
         }
         gfx::pump(12u << 20);
         if (gWorld) { streamParty(rh); streamSelect(rh); gfx::streamPump(640u << 10); }

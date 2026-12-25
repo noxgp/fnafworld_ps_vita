@@ -128,6 +128,22 @@ class Exe:
                     out[h] = zlib.decompress(d[p:p + cs])[nl * 2:]; p += cs
         return out
 
+    def frame_events(self, wanted):
+        """{frame name: raw event data} of the PC frames whose name is in wanted (needs setup_key)."""
+        out = {}
+        for cid, fl, off, sz in self.chunks():
+            if cid != 0x3333: continue
+            p, end, r = off, off + sz, {}
+            while p + 8 <= end:
+                c, f, s = struct.unpack_from("<HHI", self.d, p); p += 8
+                if c == 0x7F7F: break
+                if c in (0x3335, 0x333D): r[c] = (f, self.d[p:p + s])
+                p += s
+            if 0x3335 not in r or 0x333D not in r: continue
+            name = self.body(r[0x3335][0], r[0x3335][1], 0x3335).decode("utf-16le", "replace").rstrip("\0")
+            if name in wanted: out[name] = self.body(r[0x333D][0], r[0x333D][1], 0x333D)
+        return out
+
     def image_rgba(self, idx, h):
         """(w, h, hx, hy, ax, ay, RGBA bytes) of PC image h."""
         p, cs = idx[h]; r = zlib.decompress(self.d[p:p + cs])
@@ -145,6 +161,34 @@ class Exe:
             k = np.frombuffer(key, np.uint8)
             out[:, :, 3] = np.where((rgb == k).all(axis=2), 0, 255)
         return w, hh, hx, hy, ax, ay, out
+
+
+def dialogue(raw):
+    """The texts an event list puts into string objects ("change text" actions with one plain string), in order."""
+    from ccn import R, read_event
+    r = R(raw, 0); out = []
+    while r.p < len(raw):
+        tag = r.bytes(4)
+        if tag == b"ER>>": r.skip(40); r.skip(r.s16() * 4)
+        elif tag in (b"ERes", b"ERop"): r.skip(4)
+        elif tag == b"ERev":
+            size = r.s32(); end = r.p + size
+            while r.p < end:
+                start = r.p; size = abs(r.s16()); nc, na = r.u8(), r.u8(); r.p = start + 16
+                for _ in range(nc): read_event(r, True)
+                out += texts([read_event(r, False) for _ in range(na)])
+                r.p = start + size
+        else: break
+    return out
+
+
+def texts(actions):
+    out = []
+    for a in actions:
+        if a["code"] != (88 << 16 | 3) or not a["params"]: continue
+        e = a["params"][0].get("exp", [])
+        if len(e) == 2 and "s" in e[0]: out.append(e[0]["s"])
+    return out
 
 
 def read_anims(props):

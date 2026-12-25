@@ -11,7 +11,7 @@ This is not an emulator. It is a Clickteam Fusion runtime written from scratch i
 - Full game: overworld, battles, chips, bytes, shops, party select, dungeons
 - 60 fps, stretched to the full Vita screen
 - **Extra animations from the PC version** (optional): enemies, your party, challengers and shopkeepers move like on PC
-- **Pause menu** (START): Resume, FPS counter on/off, PC animations on/off, on-screen joystick on/off, Quit to title
+- **Pause menu** (START): Resume, FPS counter on/off, PC animations on/off, PC screen effects on/off, on-screen joystick on/off, Quit to title
 - Touch controls and physical buttons
 - Your own LiveArea icon, background and start button (optional)
 - Saves to `ux0:data/fnafworld/` (kept when you reinstall)
@@ -33,6 +33,7 @@ The **VITA OPTIONS** button is already on the NEW GAME / CONTINUE screen and unl
 |---|---|
 | D-pad / left stick | Walk |
 | □ / △ / ○ | Attack 1 / 2 / 3 in battle |
+| □ / Down | Fire / crouch in Freddy in Space |
 | L | Switch party in battle |
 | R (hold) | RUN in battle |
 | ✕ | Continue dialogue; jump in platform minigames (hold for a higher jump); drop the line when fishing |

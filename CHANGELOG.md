@@ -6,7 +6,14 @@
 - Smoother battles, most of all the first one: pictures are read in the background, and the party's animations are ready before the battle starts
 - Jumpscare shows its swirl over every enemy; other effects also appear on everyone they hit
 - Foxy Fighters: the game no longer gets stuck before Souldozer with only pink enemies appearing (issue #2)
-- Shots leave from the gun and fly where they should: Freddy in Space, enemies and Souldozer in Foxy Fighters
+- PC EFFECTS (pause menu, on by default): the PC version's screen effects - the tilted map, the warped glitched world, the tunnels, foxy.exe and Freddy in Space
+- Data tool with the PC .exe: the PC version's dialogue for 8-bit Fredbear and the endings
+- JOYSTICK OFF also puts PARTY / CHIPS / BYTES / SAVE in the bottom-left corner, as on the PC
+- Freddy in Space: Square fires (tap or hold), Down crouches
+- Rainbow Adventure: the four platforms only the PC version had
+- Static in the tunnels covers the whole screen; objects that follow a path stay where the game puts them
+- Scenery sits on whole screen pixels (no gaps between tiles)
+- Shots leave from the gun and fly where they should: Freddy in Space, Foxy Fighters (enemies, Souldozer) and every attack in Rainbow Adventure
 - Glitched world enemies have their negative colors; enemies flash when hit in the minigames
 - Party select: a tap counts even while another finger rests on the screen
 - Party select: a character's preview starts at once the first time you pick it

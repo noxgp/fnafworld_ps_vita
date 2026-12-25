@@ -301,6 +301,14 @@ void Run::startFrame(int index) {
             if (x && area) { g.a.clear(); LOG("world 1 start patch: ok\n"); break; }
         }
     }
+    if (gWorld) { extern void applyPcText(int, std::vector<Group>&); applyPcText(index, G); }
+    fireGroups.clear();
+    if (gWorld && index == 35) for (int k = 0; k < (int)G.size(); k++) {
+        bool timer = false, shot = false;
+        for (auto& c : G[k].c) if (c.code == CODE(-4, -8)) timer = true;
+        for (auto& a : G[k].a) if (a.code == CODE(2, 29)) { OIDef* d = app->oi(a.oi); if (d && d->name == "Active") shot = true; }
+        if (timer && shot) fireGroups.push_back(k);
+    }
     if (gWorld && index == 5) {
         // RUN leaves "victory stage" at 1 with no enemies left, which the game reads as a win
         // (victory theme on the map, the character you ran from gets unlocked): clear it when running away
@@ -403,6 +411,13 @@ void Run::startFrame(int index) {
         if (d->oeFlags & 131072) continue;   // don't create at start
         if (lo.parentType != 0) continue;
         createObject(lo.oiHandle, lo.x, lo.y, lo.layer, lo.handle);
+    }
+    if (gWorld && index == 41) {   // Rainbow Adventure: four platforms that only the PC version has
+        static const int at[][2] = {{2023, 246}, {2423, 246}, {2523, 446}, {5473, 396}};
+        for (Obj* o : std::vector<Obj*>(objects.begin(), objects.end())) if (o->type == 2 && o->def->name == "Active 2" && o->x == 1123) {
+            for (auto& p : at) createObject(o->oi, p[0], p[1], o->layer, -1);
+            break;
+        }
     }
     {
         std::vector<int> imgs; collectFrameImages(imgs);
