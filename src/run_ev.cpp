@@ -716,7 +716,72 @@ void Run::fireGun() {
         if (ok) { callActions(gi); return; }
     }
 }
+void Run::buildQuick() {
+    auto& G = fr->groups;
+    quick.clear(); quickAt.assign(G.size() + 1, 0);
+    for (size_t gi = 0; gi < G.size(); gi++) {
+        quickAt[gi] = (int)quick.size();
+        Group& g = G[gi]; bool hasOr = false;
+        for (auto& c : g.c) if (c.code == CODE(-1, -25) || c.code == CODE(-1, -24)) hasOr = true;
+        if (!hasOr) for (size_t i = 0; i < g.c.size(); i++) {
+            Evt& c = g.c[i]; short lo = (short)(c.code & 0xFFFF), hi = (short)(c.code >> 16);
+            QuickCond q; q.neg = c.neg(); q.cmp = 0; q.idx = 0; q.v = 0; q.l = nullptr; q.ls = nullptr;
+            if (lo < 0) {
+                if (c.code == CODE(-1, -1)) { if (q.neg) break; continue; }   // always
+                if (c.code == CODE(-1, -6)) { q.k = QuickCond::ONCE; quick.push_back(q); }
+                else if (c.code == CODE(-1, -16) && !c.p.empty()) { q.k = QuickCond::LOOP; q.v = c.p[0].s1; quick.push_back(q); if (!q.neg) continue; }
+                break;
+            }
+            int a; bool ok = false;
+            if (c.p.size() == 2 && c.p[0].code != 68 && (hi == -27 || hi == -42 || hi == -43) && c.p[1].hasExp && constant(c.p[1], q.v)) {
+                ok = true; if (c.p[0].hasExp) ok = constant(c.p[0], a); else a = c.p[0].s1;
+                if (a < 0 || a > 255) ok = false;
+                q.k = QuickCond::VAR; q.idx = (short)a; q.cmp = c.p[1].exp.cmp;
+            } else if (lo == 7 && hi == -81 && c.p.size() == 1 && c.p[0].hasExp && constant(c.p[0], q.v)) { ok = true; q.k = QuickCond::COUNTER; q.cmp = c.p[0].exp.cmp; }
+            else if (hi == -3 && c.p.size() == 1 && c.p[0].code != 68) { ok = c.p[0].hasExp ? constant(c.p[0], q.v) : (q.v = c.p[0].s1, true); q.k = QuickCond::ANIM; }
+            else if (hi == -2 && i > 0 && c.p.size() == 1 && c.p[0].code != 68) { ok = c.p[0].hasExp ? constant(c.p[0], q.v) : (q.v = c.p[0].s1, true); q.k = QuickCond::ANIMEND; }
+            else if (hi == -28 && c.p.empty()) { ok = true; q.k = QuickCond::HIDDEN; }
+            else if (hi == -29 && c.p.empty()) { ok = true; q.k = QuickCond::SHOWN; }
+            else if (hi == -32 && i == 0 && c.p.size() == 1 && c.p[0].code != 68 && constant(c.p[0], q.v)) { ok = true; q.k = QuickCond::NUMBER; q.cmp = c.p[0].exp.cmp; }
+            if (!ok) break;
+            if (c.oi >= 0) { q.l = getOil(c.oi); if (!q.l) q.k = QuickCond::NEVER; } else q.ls = &oilsOf(c.oi);
+            quick.push_back(q);
+        }
+    }
+    quickAt[G.size()] = (int)quick.size();
+}
+// true: a condition no object meets, so the event cannot happen now
+bool Run::quickFails(int gi) const {
+    for (int k = quickAt[gi], e = quickAt[gi + 1]; k < e; k++) {
+        const QuickCond& q = quick[k];
+        if (q.k == QuickCond::LOOP) { if ((curLoopId == q.v) == q.neg) return true; continue; }
+        if (q.k == QuickCond::ONCE) return (fr->groups[gi].flags & 1) != 0;
+        if (q.k == QuickCond::NEVER) return true;
+        OIL* const* L = q.l ? &q.l : q.ls->data(); const size_t n = q.l ? 1 : q.ls->size();
+        if (q.k == QuickCond::NUMBER) { int c = 0; for (size_t i = 0; i < n; i++) c += (int)L[i]->objs.size(); if (compareInts(c, q.v, q.cmp) == q.neg) return true; continue; }
+        bool any = false;
+        for (size_t i = 0; i < n && !any; i++) for (const Obj* o : L[i]->objs) {
+            if (o->dead) continue;
+            bool r;
+            switch (q.k) {
+                case QuickCond::VAR: {
+                    if (q.idx < (int)o->values.size()) { const Value& v = o->values[q.idx]; r = v.t == Value::INT ? compareInts(v.i, q.v, q.cmp) : compareValues(v, Value(q.v), q.cmp); }
+                    else r = compareInts(0, q.v, q.cmp);
+                    break; }
+                case QuickCond::COUNTER: r = o->cval.t == Value::INT ? compareInts(o->cval.i, q.v, q.cmp) : compareValues(o->cval, Value(q.v), q.cmp); break;
+                case QuickCond::ANIM: r = q.v == o->raAnimOn && o->raAnimNumberOfFrame != 0; break;
+                case QuickCond::ANIMEND: r = q.v == o->raAnimOn && o->raAnimNumberOfFrame == 0; break;
+                case QuickCond::HIDDEN: r = !o->visible || !o->shown || !layerOn(o); break;
+                default: r = o->visible && o->shown && layerOn(o); break;
+            }
+            if (r != q.neg) { any = true; break; }
+        }
+        if (!any) return true;
+    }
+    return false;
+}
 bool Run::evalGroup(int gi) {
+    if (!quickAt.empty() && quickFails(gi)) { newEvent(); return false; }
     Group& g = fr->groups[gi];
     if (!fireGroups.empty() && plat::spaceManual && !plat::fireHeld && std::find(fireGroups.begin(), fireGroups.end(), gi) != fireGroups.end()) return false;
     if (g.flags & 0x4000) return false;
@@ -895,7 +960,7 @@ bool Run::step() {
         mix(rndSeed); mix(objects.size()); mix((uint64_t)winX << 20 ^ winY);
         for (Obj* o : objects) {
             mix(o->oi); mix((uint32_t)o->x); mix((uint32_t)o->y); mix(o->z); mix(o->layer); mix(o->img); mix(o->visible * 2 + o->shown); mix(o->blend); mix(o->rcDir); mix(o->raAnimOn); mix(o->raAnimFrame); mix(o->flags); mix(o->ink);
-            for (auto& v : o->values) mix((uint64_t)(int64_t)(v.getDouble() * 1000)); mix((uint64_t)(int64_t)(o->cval.getDouble() * 1000)); for (char c : o->text) mix((uint8_t)c);
+            for (size_t k = 0; k < o->values.size(); k++) if (double d = o->values[k].getDouble()) { mix(k); mix((uint64_t)(int64_t)(d * 1000)); } mix((uint64_t)(int64_t)(o->cval.getDouble() * 1000)); for (char c : o->text) mix((uint8_t)c);
         }
         if (loopCount % 60 == 0) LOG("hash f%d L%d %016llx n=%d\n", frameIndex, loopCount, (unsigned long long)h, (int)objects.size());
     }

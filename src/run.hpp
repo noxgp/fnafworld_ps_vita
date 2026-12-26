@@ -86,13 +86,20 @@ struct Obj {
 };
 
 struct OIL {
-    short oi = 0;
-    OIDef* def = nullptr;
     std::vector<Obj*> objs;      // live objects in creation order
-    std::vector<Obj*> sel;       // current selection
     int selStamp = -1;
+    short oi = 0;
+    std::vector<Obj*> sel;       // current selection
+    OIDef* def = nullptr;
     std::vector<Obj*> saved;     // child event save
     std::vector<OIL*> self;      // just this one: what oilsOf() gives for a plain object
+};
+
+// The conditions an event starts with, as far as they are plain tests without side effects, packed together. Most of
+// FNaF World's 2200 map and battle events fail right here, without touching the event itself.
+struct QuickCond {
+    enum K : uint8_t { VAR, COUNTER, ANIM, ANIMEND, HIDDEN, SHOWN, NUMBER, LOOP, ONCE, NEVER } k; bool neg; short cmp; short idx; int v;
+    OIL* l; const std::vector<OIL*>* ls;   // one list, or the lists of a qualifier
 };
 
 struct Trigger {   // list of group indices whose first condition matches
@@ -196,6 +203,9 @@ struct Run {
     template<class F> bool pick(short oi, bool neg, F pred);     // same, for a test that evaluates no expression
     static bool constant(const Param& p, int& v);                // the parameter is a plain number
     // events
+    std::vector<QuickCond> quick; std::vector<int> quickAt;   // quickAt[group] .. quickAt[group + 1]
+    void buildQuick();
+    bool quickFails(int gi) const;
     void runList(const std::vector<int>& list);
     bool evalGroup(int gi);
     void callActions(int gi);

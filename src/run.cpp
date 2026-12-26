@@ -276,7 +276,7 @@ void Run::startFrame(int index) {
     app->loadFrame(index, *fr);
     // reset state
     for (Obj* o : objects) { if (o->ext) { o->ext->destroy(this); delete o->ext; } delete o; }
-    objects.clear(); destroyQueue.clear(); extObjs.clear(); qualOils.clear(); touched.clear();
+    quickAt.clear(); objects.clear(); destroyQueue.clear(); extObjs.clear(); qualOils.clear(); touched.clear();
     for (OIL* l : oilList) delete l;
     oils.clear(); oilList.clear(); oilFast.clear();
     timer = 0; loopCount = 0; evtCount = 0; zCounter = 0; winX = 0; winY = 0;
@@ -459,6 +459,7 @@ void Run::startFrame(int index) {
         backdrops.push_back(b);
     }
     nextFrame = -1;
+    if (gWorld) buildQuick(); else { quick.clear(); quickAt.clear(); }
     if (const char* cs = ENVC("FNAF_CSET")) setCounters(cs);   // test helper: FNAF_CSET=name=value,... sets counters at frame start
 }
 void Run::setCounters(const std::string& all) {
