@@ -1729,7 +1729,7 @@ static int pzY(Run* rh, int k, int n) {   // centre line of item k, in game pixe
 }
 // ------------------------------------------------------------ FNaF World: Vita Options + Fazpedia
 // Port-only features (not in the PC or Android versions). Opened from the NEW GAME / CONTINUE screen
-// (button under CONTINUE, or △) and from the pause menu. Buttons are drawn by the port in the style of the
+// (buttons under CONTINUE, or □ / △) and from the pause menu. Buttons are drawn by the port in the style of the
 // game's purple menu buttons.
 static struct VitaUI {
     bool pc = false;   // PC OPTIONS (true) or VITA OPTIONS
@@ -1737,7 +1737,7 @@ static struct VitaUI {
     int sel = 0, page = 0, cat = 0;
     int screen = 0;    // 0 list, 1 almanac, 2 statistics, 3 trophies, 4 almanac detail
     int cur = 0, lbtn = -1, lbtnSel = -1;
-    int btn = -1, btnSel = -1, card = -1, cardSel = -1;   // port-made pictures
+    int btn = -1, card = -1, cardSel = -1;   // port-made pictures
 } vo;
 struct AlmEntry { std::string name; int img = -1; int effect = 0, special = 0, hp = 0, strength = 0; };
 static std::vector<AlmEntry> almCats[3];   // enemies, bosses, challengers
@@ -1785,10 +1785,10 @@ static int makeCardImage(int w, int h, bool lit) {
     }
     return gfx::makeImage(w, h, px.data());
 }
-static const int VB_W = 266, VB_H = 54, VB_GAP = 62, CARD_W = 180, CARD_H = 150;
+static const int VB_W = 266, VB_H = 54, TB_W = 194, TB_H = 44, TB_DX = 100, CARD_W = 180, CARD_H = 150;
 static void vitaImages() {
     if (vo.btn >= 0) return;
-    vo.btn = makeButtonImage(VB_W, VB_H, false); vo.btnSel = makeButtonImage(VB_W, VB_H, true);
+    vo.btn = makeButtonImage(TB_W, TB_H, false);
     vo.card = makeCardImage(CARD_W, CARD_H, false); vo.cardSel = makeCardImage(CARD_W, CARD_H, true);
     vo.lbtn = makeButtonImage(VB_W, 38, false); vo.lbtnSel = makeButtonImage(VB_W, 38, true);
 }
@@ -2010,7 +2010,7 @@ static const int VL_H = 38;   // list buttons
 static int voY(Run* rh, int k) { return 68 + k * 38; }   // centre of item k (800x480 game pixels)
 
 static void vitaOptionsOpen(Run* rh, bool fromPause, bool pc) {
-    vo.pc = pc;
+    vo.pc = pc; toastUntil = 0;
     vitaImages(); if (!pc) almanacLoad(rh->app);
     vo.open = true; vo.fromPause = fromPause; vo.almanac = false; vo.screen = 0; vo.sel = 0; vo.waitRelease = true; vitaDataLoad();
     if (!fromPause) snd::pauseDevice(true);
@@ -2022,7 +2022,7 @@ static void vitaOptionsClose() {
     vo.open = false; vo.almanac = false;
     if (!vo.fromPause) { snd::pauseDevice(false); pz.waitRelease = true; }
 }
-// the NEW GAME / CONTINUE screen: our button sits one step below CONTINUE
+// the NEW GAME / CONTINUE screen: our buttons sit in one row below CONTINUE
 static bool voTitleButton(Run* rh, float& x, float& y) {
     if (rh->frameIndex != 3) return false;
     Obj* ng = findObj(rh, "new game", true); Obj* co = findObj(rh, "continue", true);
@@ -2041,9 +2041,9 @@ static bool vitaMenu(Run* rh) {
     if (!vo.open) {
         float bx, by;
         if (pz.on || !voTitleButton(rh, bx, by)) return false;
-        auto hit = [&](float y) { return mouseClicked() && fabsf(mouseX() - bx) < VB_W / 2 && fabsf(mouseY() - y) < VB_H / 2; };
-        if (pr(&PadState::square) || hit(by)) { vitaOptionsOpen(rh, false, true); return true; }
-        if (pr(&PadState::triangle) || hit(by + VB_GAP)) {
+        auto hit = [&](float x) { return mouseClicked() && fabsf(mouseX() - x) < TB_W / 2 && fabsf(mouseY() - by) < TB_H / 2 + 4; };
+        if (pr(&PadState::square) || hit(bx - TB_DX)) { vitaOptionsOpen(rh, false, true); return true; }
+        if (pr(&PadState::triangle) || hit(bx + TB_DX)) {
 #ifdef VITA_OPTIONS_LOCKED
             voLockedToast();   // release v1.x: Vita Options are shown but locked (they arrive in v2.0)
 #else
@@ -2145,15 +2145,16 @@ static void drawVitaUI(Run* rh) {
         float bx, by;
         if (!pz.on && voTitleButton(rh, bx, by)) {
             vitaImages();
-            gfx::image(vo.btn, bx - VB_W / 2, by - VB_H / 2, 1, 1, 0, 255, 0xFFFFFF, false);
-            outlinedText(uiFont(26, true), "PC OPTIONS", (int)bx - VB_W / 2, (int)by - VB_H / 2, VB_W, VB_H, 0xFFFFFF, 1 | 4);
-            by += VB_GAP;
+            // side by side in one row: the trophies stand right below and to the left
+            auto button = [&](float x, const char* t, int size, uint32_t tint, uint32_t col) {
+                gfx::image(vo.btn, x - TB_W / 2, by - TB_H / 2, 1, 1, 0, 255, tint, false);
+                outlinedText(uiFont(size, true), t, (int)x - TB_W / 2, (int)by - TB_H / 2, TB_W, TB_H, col, 1 | 4);
+            };
+            button(bx - TB_DX, "PC OPTIONS", 20, 0xFFFFFF, 0xFFFFFF);
 #ifdef VITA_OPTIONS_LOCKED
-            gfx::image(vo.btn, bx - VB_W / 2, by - VB_H / 2, 1, 1, 0, 255, 0x808080, false);
-            outlinedText(uiFont(19, true), VO_LABEL, (int)bx - VB_W / 2, (int)by - VB_H / 2, VB_W, VB_H, 0xB0B0B0, 1 | 4);
+            button(bx + TB_DX, VO_LABEL, 14, 0x808080, 0xB0B0B0);
 #else
-            gfx::image(vo.btn, bx - VB_W / 2, by - VB_H / 2, 1, 1, 0, 255, 0xFFFFFF, false);
-            outlinedText(uiFont(26, true), VO_LABEL, (int)bx - VB_W / 2, (int)by - VB_H / 2, VB_W, VB_H, 0xFFFFFF, 1 | 4);
+            button(bx + TB_DX, VO_LABEL, 20, 0xFFFFFF, 0xFFFFFF);
 #endif
         }
         return;
