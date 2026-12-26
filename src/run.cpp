@@ -298,7 +298,7 @@ void Run::startFrame(int index) {
     grp.clear(); topList.clear(); childLists.clear(); loopTriggers.clear();
     startTriggers.clear(); endTriggers.clear(); codeTriggers.clear();
     layerVisible.assign(fr->layers.size(), true);
-    for (size_t i = 0; i < fr->layers.size(); i++) layerVisible[i] = (fr->layers[i].options & 16) != 0;
+    for (size_t i = 0; i < fr->layers.size(); i++) layerVisible[i] = (fr->layers[i].options & 16) != 0 && !(fr->layers[i].options & 0x20000);   // 0x20000: hidden at start
     trigObj = trig2ndObj = nullptr;
     if (fr->randomSeed >= 0) rndSeed = (uint32_t)fr->randomSeed;
 
@@ -342,6 +342,14 @@ void Run::startFrame(int index) {
             for (auto& g : G) for (auto& a : g.a) if (a.code == CODE(-2, 11) && !a.p.empty() && a.p[0].s1 == 118) { g.a.push_back(clear); break; }
         }
         LOG("run patch: %s\n", zero ? "ok" : "not found");
+        // the swirls over stunned enemies stayed on the victory screen: they go with the last enemy
+        const Evt* kill = nullptr; Group* none = nullptr;
+        for (auto& g : G) {
+            for (auto& a : g.a) if (a.code == CODE(2, 24)) { OIDef* d = app->oi(a.oi); if (d && d->name == "confused 2") kill = &a; }
+            int v; OIDef* d = g.c.size() == 1 && g.c[0].code == CODE(2, -32) && !g.c[0].p.empty() && constant(g.c[0].p[0], v) && v == 0 && g.c[0].p[0].exp.cmp == 0 ? app->oi(g.c[0].oi) : nullptr;
+            if (d && d->name == "target" && !none) none = &g;
+        }
+        if (kill && none) { Evt k = *kill; none->a.push_back(k); }
     }
     std::vector<int> gstack;
     for (int i = 0; i < n; i++) {
@@ -435,6 +443,8 @@ void Run::startFrame(int index) {
             for (auto& p : at) createObject(o->oi, p[0], p[1], o->layer, -1);
             break;
         }
+        // "mute voices" and its box: the Android version keeps them below the screen
+        for (Obj* o : objects) { if (o->def->name == "Active 11" && o->y > 500) { o->x = 38; o->y = 466; } if (o->def->name == "Active 12" && o->y > 500) { o->x = 13; o->y = 467; } }
     }
     {
         std::vector<int> imgs; collectFrameImages(imgs);
@@ -445,6 +455,13 @@ void Run::startFrame(int index) {
             imgs.swap(first);   // only what is on screen now: the rest loads as it appears (shorter black screens)
         }
         gfx::preload(imgs);
+        // small screens (minigames, shops, foxy.exe): the background loader reads all their pictures ahead, so nothing
+        // appears late or stops the game when it is first shown
+        if (gWorld && index != 5) {
+            std::vector<int> all; collectFrameImages(all); size_t total = 0;
+            for (int h : all) if (const ImgInfo* ii = gfx::info(h)) total += ii->sz;
+            if (total < (48u << 20)) gfx::want(all.data(), (int)all.size(), false);
+        }
         // night intro screens: stream the office textures in the background
         if ((index == 2 || index == 7) && (int)app->frameOffsets.size() > 3) {
             FrameDef nf; app->loadFrame(3, nf);

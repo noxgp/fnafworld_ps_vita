@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.0.3
+
+- Much faster battles: the game logic does the same work about 7 times quicker (with several Munchies on screen, about 9 times)
+- Munchies works as it should: they drop onto the enemies and bite until they are done
+- Birds fly across the map in world 1
+- foxy.exe: Foxy's face appears at the end and fades away; the red wallpaper shows when the icon is clicked
+- Defeated enemies fade out instead of vanishing
+- The swirls of stunned enemies no longer stay on the victory screen
+- Rainbow Adventure: the VOICES box (touch it or press Triangle) and the timer from the PC version; letting go of the jump button ends the jump at once
+- Freddy in Space: no more red lines at the edges of the screen
+- Pictures sit on whole screen pixels everywhere, with no seam at their right edge
+- The map stays open while you walk; SELECT closes it
+- Shops, minigames and other small screens load all their pictures ahead (fewer stutters)
+
 ## v1.0.2
 
 - **PC OPTIONS** (NEW GAME / CONTINUE screen and pause menu): a switch for everything taken from the PC version - intro, ending scene, animations, effects, dialogue, music, platforms, map layout - and SHOW FPS

@@ -54,6 +54,7 @@ The **VITA OPTIONS** button is already on the NEW GAME / CONTINUE screen and unl
 | □ / △ / ○ | Attack 1 / 2 / 3 in battle |
 | □ / Down | Fire / crouch in Freddy in Space |
 | □ | PC OPTIONS on the NEW GAME / CONTINUE screen |
+| △ | Mute the voices in Rainbow Adventure |
 | L | Switch party in battle |
 | R (hold) | RUN in battle |
 | ✕ | Continue dialogue; jump in platform minigames (hold for a higher jump); drop the line when fishing |

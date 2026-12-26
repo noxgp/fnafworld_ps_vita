@@ -239,6 +239,10 @@ static SDL_Texture* makeTex(int h, std::vector<uint8_t>& b) {
             b[q] = v & 255; b[q + 1] = v >> 8;
         }
     }
+    if (stride > ii->tw) {
+        const int bp = ii->tf == 1 ? 4 : 2;
+        if (b.size() >= (size_t)stride * ii->th * bp) for (int y = 0; y < ii->th; y++) { uint8_t* r = &b[(size_t)y * stride * bp]; for (int c = ii->tw; c < stride; c++) memcpy(r + c * bp, r + (ii->tw - 1) * bp, bp); }
+    }
     Uint32 fmt = ii->tf == 1 ? SDL_PIXELFORMAT_ABGR8888 : (ii->tf == 2 ? SDL_PIXELFORMAT_RGBA4444 : SDL_PIXELFORMAT_RGB565);
     int bpp = ii->tf == 1 ? 4 : 2;
     SDL_Texture* t = SDL_CreateTexture(ren, fmt, SDL_TEXTUREACCESS_STATIC, stride, ii->th);
@@ -511,6 +515,7 @@ void imageSnap(int h, float x, float y, int opacity, bool additive) {
     const ImgInfo* ii = info(h); if (!ii) return;
     SDL_Texture* t = tex(h); if (!t) return;
     float x0 = roundf((x - ii->hx) * scx) / scx, y0 = roundf((y - ii->hy) * scy) / scy;
+    if (x - ii->hx > AW || y - ii->hy > AH || x - ii->hx + ii->w < 0 || y - ii->hy + ii->h < 0) return;
     float x1 = roundf((x - ii->hx + ii->w) * scx) / scx, y1 = roundf((y - ii->hy + ii->h) * scy) / scy;
     SDL_Rect s = {0, 0, ii->tw, ii->th}; SDL_FRect d = {x0, y0, x1 - x0, y1 - y0};
     SDL_SetTextureAlphaMod(t, (Uint8)std::min(255, opacity)); SDL_SetTextureColorMod(t, 255, 255, 255);
@@ -520,6 +525,7 @@ void imageSnap(int h, float x, float y, int opacity, bool additive) {
 
 void image(int h, float x, float y, float sx, float sy, float angle, int opacity, uint32_t rgb, bool additive) {
     if (opacity <= 0 || sx == 0 || sy == 0) return;
+    if (::gWorld && sx == 1 && sy == 1 && angle == 0 && rgb == 0xFFFFFF && h < CUSTOM_BASE) { imageSnap(h, x, y, opacity, additive); return; }
     const ImgInfo* ii = info(h); if (!ii) return;
     SDL_Texture* t = tex(h); if (!t) return;
     float asx = fabsf(sx), asy = fabsf(sy);
@@ -1223,8 +1229,7 @@ static void worldControls(Run* rh) {
     if (rh->loopCount <= 2 || rh->frameIndex != 5) mapOpen = false;
     if (pressed(&PadState::select) && rh->frameIndex == 5) mapOpen = !mapOpen;
     int arrows = (pad_.up ? 1 : 0) | (pad_.down ? 2 : 0) | (pad_.left ? 4 : 0) | (pad_.right ? 8 : 0);
-    if (arrows) mapOpen = false;
-    gPadArrows = mapOpen ? 16 : arrows;
+    gPadArrows = arrows | (mapOpen ? 16 : 0);   // the map stays open while you walk
     float hx = 0, hy = 0; Obj* ho = pad_.r1 ? findObj(rh, "RUN", false) : nullptr;
     bool on = ho && objScreenCenter(rh, ho, hx, hy);
     holdAt(-13, hx, hy, on);
@@ -1258,8 +1263,12 @@ static void worldControls(Run* rh) {
             if (crouch) gPadArrows = 0;
             if (pressed(&PadState::square)) { spaceManual = true; rh->fireGun(); }
         }
-        if (!pad_.cross && prevPad.cross && counterOf(rh, "spring 2") == 0)
-            if (Obj* up = findObj(rh, "going up", false)) if (up->cval.getInt() > 18) up->cval = Value(18);
+        // let go of the button: the jump ends there and the fall begins, as on the PC
+        if (!pad_.cross && prevPad.cross && counterOf(rh, "spring 2") == 0 && counterOf(rh, "jumped") == 1) {
+            if (Obj* up = findObj(rh, "going up", false)) up->cval = Value(0);
+            if (Obj* j = findObj(rh, "jumped", false)) j->cval = Value(0);
+        }
+        if (rh->frameIndex == 41 && plat::optPcPlat && pressed(&PadState::triangle)) tapObj(rh, findObj(rh, "Active 12", true));   // mute voices
         return;
     }
     holdAt(-17, 0, 0, false);
@@ -1429,7 +1438,7 @@ static struct { bool open = false, waiting = false, waitRelease = false; int sel
 static const int BM_ROWS = plat::A_COUNT + 1;   // row 0 = preset
 static const int BM_Y0 = 100, BM_RH = 38;
 static const int OPT_FRAME = 26;
-#define PORT_VERSION (gWorld ? "1.0.2" : "1.0.2")
+#define PORT_VERSION (gWorld ? "1.0.3" : "1.0.3")
 static bool optItemHit(float x, float y) { return x >= 544 && x < 944 && y >= 520 && y < 650; }
 static bool anyPadHeld(const plat::PadState& p) {
     return p.up || p.down || p.left || p.right || p.cross || p.circle || p.square || p.triangle || p.l1 || p.r1 || p.start || p.select;
@@ -1625,6 +1634,7 @@ static void drawMenuCursor(Run* rh) {
 }
 
 static int uiFont(int size, bool bold) { return -100 - (size * 2 + (bold ? 1 : 0)); }
+int uiFontOf(int size, bool bold) { return uiFont(size, bold); }
 // blocky glowing caps like the game's prerendered option values (white core, yellow-green rim, olive glow)
 static const char* pxGlyph(char c) {
     static const char* const G[26] = {

@@ -1,5 +1,6 @@
 // FNaF3 Vita port - extensions used by the game
 #include "run.hpp"
+extern bool gWorld;
 #include <ctime>
 #include <map>
 #include <cmath>
@@ -355,7 +356,18 @@ struct ExtCalcRect : ExtBase {
 };
 
 // ------------------------------------------------------------ Date & Time
+int uiFontOf(int size, bool bold);   // plat_sdl.cpp
 struct ExtClock : ExtBase {
+    bool stopwatch = false, running = false; int64_t ms = 0;   // Rainbow Adventure's timer
+    void create(Run* rh) override { stopwatch = gWorld && rh->frameIndex == 41; }
+    void handle(Run* rh) override { if (running) ms += rh->timerDelta; }
+    void action(Run* rh, int num, Evt& e) override { if (num == 8) ms = 0; else if (num == 9) running = true; else if (num == 10) running = false; }
+    bool draws() override { return stopwatch; }
+    void draw(Run* rh) override {
+        char b[24]; int s = (int)(ms / 1000); snprintf(b, sizeof b, "%02d:%02d:%02d", s / 3600, s / 60 % 60, s % 60);
+        bool in = ho->def->oeFlags & 2048;
+        gfx::text(uiFontOf(18, false), b, ho->x - (in ? 0 : rh->winX), ho->y - (in ? 0 : rh->winY), 128, 64, 0xFFFFFF, 1 | 4, 255);
+    }
     Value expression(Run* rh, int num) override {
         time_t t = time(nullptr); struct tm* lt = localtime(&t);
         switch (num) {
