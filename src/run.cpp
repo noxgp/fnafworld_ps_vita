@@ -87,21 +87,25 @@ OIL* Run::getOil(short oi) {
     if (it != oils.end()) { if (oi >= 0) { if (oi >= (short)oilFast.size()) oilFast.resize(oi + 1, nullptr); oilFast[oi] = it->second; } return it->second; }
     OIDef* d = app->oi(oi);
     if (!d) return nullptr;
-    OIL* l = new OIL(); l->oi = oi; l->def = d;
+    OIL* l = new OIL(); l->oi = oi; l->def = d; l->self.push_back(l);
     oils[oi] = l; oilList.push_back(l);
     if (oi >= 0) { if (oi >= (short)oilFast.size()) oilFast.resize(oi + 1, nullptr); oilFast[oi] = l; }
     return l;
 }
 
-void Run::collectOils(short oi, std::vector<OIL*>& out) {
-    out.clear();
-    if (oi >= 0) { OIL* l = getOil(oi); if (l) out.push_back(l); return; }
+const std::vector<OIL*>& Run::oilsOf(short oi) {
+    static const std::vector<OIL*> none;
+    if (oi >= 0) { OIL* l = getOil(oi); return l ? l->self : none; }
+    auto it = qualOils.find(oi);
+    if (it != qualOils.end()) return it->second;
+    std::vector<OIL*>& out = qualOils[oi];
     int q = oi & 0x7FFF;
     for (auto& kv : app->ois) {
         OIDef* d = kv.second;
         if (d->type < 2) continue;
         for (int i = 0; i < 8; i++) if (d->quals[i] == q) { OIL* l = getOil(d->handle); if (l) out.push_back(l); break; }
     }
+    return out;
 }
 
 Obj* Run::createObject(short oi, int x, int y, int layer, short hfii) {
@@ -197,7 +201,7 @@ Obj* Run::createObject(short oi, int x, int y, int layer, short hfii) {
     o->oil->objs.push_back(o);
     if (d->type >= 32) {
         o->ext = create_extension(this, o);
-        if (o->ext) { o->ext->ho = o; o->ext->create(this); }
+        if (o->ext) { o->ext->ho = o; extObjs.push_back(o); o->ext->create(this); }
     }
     return o;
 }
@@ -212,7 +216,7 @@ void Run::destroyObject(Obj* o) {
 void Run::flushDestroyed() {
     if (destroyQueue.empty()) return;
     for (Obj* o : destroyQueue) {
-        if (o->ext) { o->ext->destroy(this); delete o->ext; o->ext = nullptr; }
+        if (o->ext) { o->ext->destroy(this); delete o->ext; o->ext = nullptr; extObjs.erase(std::remove(extObjs.begin(), extObjs.end(), o), extObjs.end()); }
         auto& v = o->oil->objs; v.erase(std::remove(v.begin(), v.end(), o), v.end());
         auto& s = o->oil->sel; s.erase(std::remove(s.begin(), s.end(), o), s.end());
         objects.erase(std::remove(objects.begin(), objects.end(), o), objects.end());
@@ -272,7 +276,7 @@ void Run::startFrame(int index) {
     app->loadFrame(index, *fr);
     // reset state
     for (Obj* o : objects) { if (o->ext) { o->ext->destroy(this); delete o->ext; } delete o; }
-    objects.clear(); destroyQueue.clear();
+    objects.clear(); destroyQueue.clear(); extObjs.clear(); qualOils.clear(); touched.clear();
     for (OIL* l : oilList) delete l;
     oils.clear(); oilList.clear(); oilFast.clear();
     timer = 0; loopCount = 0; evtCount = 0; zCounter = 0; winX = 0; winY = 0;
@@ -556,20 +560,15 @@ void Run::activateGroup(int gid, bool on) {
 // ------------------------------------------------------------ selection
 std::vector<Obj*>& Run::selected(OIL* l) {
     if (l->selStamp != evtCount) {
-        l->selStamp = evtCount;
+        stamp(l);
         l->sel.clear();
         for (Obj* o : l->objs) if (!o->dead) l->sel.push_back(o);
     }
     return l->sel;
 }
-void Run::selectAllOf(short oi) {
-    std::vector<OIL*> ls; collectOils(oi, ls);
-    for (OIL* l : ls) { l->selStamp = -1; selected(l); }
-}
 int Run::selCount(short oi) {
-    std::vector<OIL*> ls; collectOils(oi, ls);
     int n = 0;
-    for (OIL* l : ls) {
+    for (OIL* l : oilsOf(oi)) {
         // Fusion: an object destroyed in this loop still counts until the loop ends (it is removed at the end),
         // unless an earlier condition of this event has narrowed the selection. FNaF World relies on it.
         if (gWorld && l->selStamp != evtCount) n += (int)l->objs.size();
@@ -578,40 +577,32 @@ int Run::selCount(short oi) {
     return n;
 }
 Obj* Run::firstSelected(short oi) {
-    std::vector<OIL*> ls; collectOils(oi, ls);
-    for (OIL* l : ls) { auto& s = selected(l); if (!s.empty()) return s[0]; }
+    for (OIL* l : oilsOf(oi)) { auto& s = selected(l); if (!s.empty()) return s[0]; }
     return nullptr;
 }
 void Run::setSelection(short oi, const std::vector<Obj*>& v) {
-    std::vector<OIL*> ls; collectOils(oi, ls);
-    for (OIL* l : ls) {
-        l->selStamp = evtCount; l->sel.clear();
+    for (OIL* l : oilsOf(oi)) {
+        stamp(l); l->sel.clear();
         for (Obj* o : v) if (o->oil == l) l->sel.push_back(o);
     }
 }
 Obj* Run::exprObject(short oi) {
+    const std::vector<OIL*>& ls = oilsOf(oi);
     if (actionOn) {
-        if (actObj && (actObj->oi == oi || (oi < 0 && actOil && [&]{ std::vector<OIL*> ls; collectOils(oi, ls); return std::find(ls.begin(), ls.end(), actOil) != ls.end(); }())))
-            return actObj;
-        std::vector<OIL*> ls; collectOils(oi, ls);
-        std::vector<Obj*> all;
-        for (OIL* l : ls) { auto& s = selected(l); all.insert(all.end(), s.begin(), s.end()); }
-        if (all.empty()) {
-            for (OIL* l : ls) for (Obj* o : l->objs) if (!o->dead) return o;
-            return nullptr;
-        }
-        return all[actionLoopIdx % all.size()];
+        if (actObj && (actObj->oi == oi || (oi < 0 && actOil && std::find(ls.begin(), ls.end(), actOil) != ls.end()))) return actObj;
+        size_t n = 0; for (OIL* l : ls) n += selected(l).size();
+        if (n) { size_t k = actionLoopIdx % n; for (OIL* l : ls) { if (k < l->sel.size()) return l->sel[k]; k -= l->sel.size(); } }
+        for (OIL* l : ls) for (Obj* o : l->objs) if (!o->dead) return o;
+        return nullptr;
     }
-    std::vector<OIL*> ls; collectOils(oi, ls);
-    for (OIL* l : ls) {
-        if (l->selStamp == evtCount) { if (!l->sel.empty()) return l->sel[0]; }
-    }
+    for (OIL* l : ls) if (l->selStamp == evtCount && !l->sel.empty()) return l->sel[0];
     for (OIL* l : ls) for (Obj* o : l->objs) if (!o->dead) return o;
     return nullptr;
 }
 
 // ------------------------------------------------------------ expressions
 Value Run::evalExpr(const Expr& e) {
+    if (e.toks.size() == 2 && e.toks[0].code == 0xFFFF) return Value(e.toks[0].iv);   // a plain number
     auto* saveT = toks; size_t saveK = tk;
     toks = &e.toks; tk = 0;
     Value v = getExpression();
@@ -619,14 +610,14 @@ Value Run::evalExpr(const Expr& e) {
     return v;
 }
 int Run::evalInt(Param& p) {
-    if (!p.hasExp) return p.code == 10 || p.code == 11 || p.code == 3 || p.code == 50 ? p.s1 : p.i1;
+    int k; if (constant(p, k)) return k;
     return evalExpr(p.exp).getInt();
 }
 double Run::evalDbl(Param& p) { if (!p.hasExp) return p.s1; return evalExpr(p.exp).getDouble(); }
 std::string Run::evalStr(Param& p) {
     if (!p.hasExp) return p.str;
     Value v = evalExpr(p.exp);
-    if (v.t == Value::STR) return v.s;
+    if (v.t == Value::STR) return *v.ps;
     if (v.t == Value::INT) return std::to_string(v.i);
     return fmt_double(v.d);
 }
@@ -746,7 +737,7 @@ Value Run::evalToken() {
                 case 1: return Value(o ? o->y : 0);
                 case 2: return Value(o ? o->raAnimFrame : 0);
                 case 3: return Value(o ? o->rcSpeed : 0);
-                case 15: { std::vector<OIL*> ls; collectOils(t.oi, ls); int n = 0; for (OIL* l : ls) for (Obj* q : l->objs) if (gWorld || !q->dead) n++; return Value(n); }
+                case 15: { int n = 0; for (OIL* l : oilsOf(t.oi)) for (Obj* q : l->objs) if (gWorld || !q->dead) n++; return Value(n); }
                 case 6: return Value(o ? o->rcDir : 0);
                 case 7: { if (!o) return Value(0); int a, b, c, d; bbox(o, a, b, c, d); return Value(a); }
                 case 8: { if (!o) return Value(0); int a, b, c, d; bbox(o, a, b, c, d); return Value(c); }
@@ -856,6 +847,15 @@ void Run::bboxRaw(Obj* o, int& x1, int& y1, int& x2, int& y2) {
     }
     x1 = o->x; y1 = o->y; x2 = o->x + o->boxW; y2 = o->y + o->boxH;
 }
+// for each screen column (or row): which column of the picture's opacity table it falls on, -1 = outside
+static void maskLine(std::vector<int>& out, int from, int to, int step, int org, float scale, int hot, int size, int tsize) {
+    out.clear();
+    for (int v = from; v < to; v += step) {
+        int p = scale == 1 ? v - org + hot : (int)floorf((v - org) / scale + hot);
+        out.push_back(p < 0 || p >= size ? -1 : tsize == size ? p : p * tsize / size);
+    }
+}
+static bool fineObj(Obj* o) { return (o->type == 2 || o->type == 44) && o->img >= 0 && o->angle == 0 && o->scaleX != 0 && o->scaleY != 0 && !(o->def->flags2 & 4); }
 bool Run::collide(Obj* a, Obj* b) {
     if (a == b || a->dead || b->dead) return false;
     if (a->layer != b->layer) return false;
@@ -863,17 +863,30 @@ bool Run::collide(Obj* a, Obj* b) {
     bbox(a, ax1, ay1, ax2, ay2); bbox(b, bx1, by1, bx2, by2);
     if (ax2 <= bx1 || bx2 <= ax1 || ay2 <= by1 || by2 <= ay1) return false;
     // fine (mask) collision, like Fusion's default for actives
-    auto fine = [](Obj* o) { return (o->type == 2 || o->type == 44) && o->img >= 0 && o->angle == 0 && o->scaleX != 0 && o->scaleY != 0 && !(o->def->flags2 & 4); };
-    bool fa = fine(a), fb = fine(b);
+    bool fa = fineObj(a), fb = fineObj(b);
     if (!fa && !fb) return true;
     int x1 = std::max(ax1, bx1), x2 = std::min(ax2, bx2), y1 = std::max(ay1, by1), y2 = std::min(ay2, by2);
     int aox = a->x + ((a->def->oeFlags & 2048) ? winX : 0), aoy = a->y + ((a->def->oeFlags & 2048) ? winY : 0);
     int box_ = b->x + ((b->def->oeFlags & 2048) ? winX : 0), boy = b->y + ((b->def->oeFlags & 2048) ? winY : 0);
     int step = ((x2 - x1) * (y2 - y1) > 40000) ? 2 : 1;
-    for (int y = y1; y < y2; y += step) for (int x = x1; x < x2; x += step) {
-        if (fa) { int lx = (int)floorf((x - aox) / a->scaleX + a->hotX), ly = (int)floorf((y - aoy) / a->scaleY + a->hotY); if (!gfx::alphaAt(a->img, lx, ly)) continue; }
-        if (fb) { int lx = (int)floorf((x - box_) / b->scaleX + b->hotX), ly = (int)floorf((y - boy) / b->scaleY + b->hotY); if (!gfx::alphaAt(b->img, lx, ly)) continue; }
-        return true;
+    const ImgInfo *ia = nullptr, *ib = nullptr; const uint8_t *ma = nullptr, *mb = nullptr;
+    if (fa) { ia = gfx::info(a->img); if (!ia) return false; }
+    if (fb) { ib = gfx::info(b->img); if (!ib) return false; }
+    if (fa) gfx::maskOf(a->img);
+    if (fb) mb = gfx::maskOf(b->img);
+    if (fa) ma = gfx::maskOf(a->img);   // null: a picture without transparency
+    static std::vector<int> axs, ays, bxs, bys;
+    if (fa) { maskLine(axs, x1, x2, step, aox, a->scaleX, a->hotX, ia->w, ia->tw); maskLine(ays, y1, y2, step, aoy, a->scaleY, a->hotY, ia->h, ia->th); }
+    if (fb) { maskLine(bxs, x1, x2, step, box_, b->scaleX, b->hotX, ib->w, ib->tw); maskLine(bys, y1, y2, step, boy, b->scaleY, b->hotY, ib->h, ib->th); }
+    int nx = (x2 - x1 + step - 1) / step, ny = (y2 - y1 + step - 1) / step;
+    for (int j = 0; j < ny; j++) {
+        if ((fa && ays[j] < 0) || (fb && bys[j] < 0)) continue;
+        const uint8_t* ra = ma ? ma + (size_t)ays[j] * ia->tw : nullptr; const uint8_t* rb = mb ? mb + (size_t)bys[j] * ib->tw : nullptr;
+        for (int i = 0; i < nx; i++) {
+            if (fa && (axs[i] < 0 || (ra && ra[axs[i]] <= 8))) continue;
+            if (fb && (bxs[i] < 0 || (rb && rb[bxs[i]] <= 8))) continue;
+            return true;
+        }
     }
     return false;
 }

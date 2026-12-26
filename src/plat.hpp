@@ -24,6 +24,7 @@ void text(int font, const std::string& s, int x, int y, int w, int h, uint32_t r
 void measure(int font, const std::string& s, int& w, int& h);
 void setFonts(const std::map<int, struct FontDef>* fonts);
 bool alphaAt(int handle, int px, int py);   // pixel opacity test (local image coords)
+const uint8_t* maskOf(int handle);           // tw x th opacity table; null = opaque everywhere. Valid until the next mask is made
 void screenshot(const char* path);
 void setPerspective(bool on, float amount);
 void setLetterbox(bool on);                                  // Display Mode: 4:3 with borders instead of stretched

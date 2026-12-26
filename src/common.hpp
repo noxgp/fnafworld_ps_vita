@@ -21,24 +21,26 @@ std::string data_path(const char* name);   // read-only game data dir
 std::string save_path(const char* name);   // writable save dir
 uint64_t now_ms();
 
-struct Value {
+struct Value {   // a number costs nothing to make or copy; the string is allocated only for strings
     enum T : uint8_t { INT = 0, DBL = 1, STR = 2 };
     T t = INT;
     int i = 0;
-    double d = 0;
-    std::string s;
-    Value() {}
-    Value(int v) : t(INT), i(v) {}
+    union { double d; std::string* ps; };
+    Value() : d(0) {}
+    Value(int v) : i(v), d(0) {}
     Value(double v) : t(DBL), d(v) {}
-    Value(const std::string& v) : t(STR), s(v) {}
-    Value(const char* v) : t(STR), s(v) {}
+    Value(const std::string& v) : t(STR) { ps = new std::string(v); }
+    Value(const char* v) : t(STR) { ps = new std::string(v); }
+    Value(const Value& o) : t(o.t), i(o.i) { if (t == STR) ps = new std::string(*o.ps); else d = o.d; }
+    Value(Value&& o) noexcept : t(o.t), i(o.i) { if (t == STR) { ps = o.ps; o.t = INT; o.d = 0; } else d = o.d; }
+    Value& operator=(const Value& o) { if (this != &o) { if (t == STR || o.t == STR) { Value c(o); swap(c); } else { t = o.t; i = o.i; d = o.d; } } return *this; }
+    Value& operator=(Value&& o) noexcept { if (this != &o) { if (t == STR || o.t == STR) swap(o); else { t = o.t; i = o.i; d = o.d; } } return *this; }
+    ~Value() { if (t == STR) delete ps; }
+    void swap(Value& o) noexcept { char b[sizeof(Value)]; memcpy(b, (void*)this, sizeof b); memcpy((void*)this, (void*)&o, sizeof b); memcpy((void*)&o, b, sizeof b); }
     int getInt() const { return t == INT ? i : (t == DBL ? (int)d : 0); }
     double getDouble() const { return t == INT ? (double)i : (t == DBL ? d : 0.0); }
-    const std::string& getString() const { static std::string e; return t == STR ? s : e; }
+    const std::string& getString() const { static std::string e; return t == STR ? *ps : e; }
     bool isNum() const { return t != STR; }
-    void setInt(int v) { t = INT; i = v; }
-    void setDouble(double v) { t = DBL; d = v; }
-    void setString(const std::string& v) { t = STR; s = v; }
 };
 
 // comparisons used by Clickteam (cmp codes): 0 =, 1 <>, 2 <=, 3 <, 4 >=, 5 >

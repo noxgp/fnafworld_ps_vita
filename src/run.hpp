@@ -29,16 +29,21 @@ ExtBase* create_extension(Run* rh, Obj* o);
 
 // ------------------------------------------------------------ objects
 struct Obj {
-    int number = 0;
-    short oi = 0, type = 0;
-    OIDef* def = nullptr;
-    OIL* oil = nullptr;
-    int x = 0, y = 0;
-    int layer = 0;
-    int z = 0;                  // draw order within layer
+    // what every logic step reads for every object comes first, close together (the Vita's cache lines are 32 bytes)
     bool visible = true;
     bool dead = false;
     bool shown = true;          // object-level "hidden" (ACT_EXTHIDE)
+    bool hasAnim = false;       // animation (CRAni port)
+    int flashMs = 0, flashAcc = 0;   // flash action: toggles visibility every flashMs
+    MoveDef* mv = nullptr;
+    ExtBase* ext = nullptr;
+    OIDef* def = nullptr;
+    OIL* oil = nullptr;
+    short oi = 0, type = 0;
+    int number = 0;
+    int x = 0, y = 0;
+    int layer = 0;
+    int z = 0;                  // draw order within layer
     // image
     int img = -1;
     int imgW = 0, imgH = 0, hotX = 0, hotY = 0;   // unscaled image info
@@ -46,10 +51,7 @@ struct Obj {
     int ink = 0, inkParam = 0;
     int blend = 0;              // 0 opaque .. 255 invisible ("alpha coefficient")
     int effect = 0;             // shader effect index (unused visually)
-    // animation (CRAni port)
-    bool hasAnim = false;
     int rcAnim = 0, rcSpeed = 0, rcDir = 0, rcMinSpeed = 0, rcMaxSpeed = 100;
-    int flashMs = 0, flashAcc = 0;   // flash action: toggles visibility every flashMs
     int raAnimOn = -1, raAnimDir = -1, raAnimFrame = 0, raAnimCounter = 0;
     int raAnimDelta = 0, raAnimDeltaSpeed = 0, raAnimSpeed = -1, raAnimMinSpeed = -1, raAnimMaxSpeed = -1;
     int raAnimNumberOfFrame = 0, raAnimRepeat = 0, raAnimRepeatLoop = 0;
@@ -72,13 +74,11 @@ struct Obj {
     int textColor = 0xFFFFFF, textFont = 0, textFlags = 0;
     int boxW = 0, boxH = 0;
     // movement (path)
-    int mvType = 0;  MoveDef* mv = nullptr; bool mvStopped = true; int mvSpeed = 0;
+    int mvType = 0; bool mvStopped = true; int mvSpeed = 0;
     int ballSpeed = 0, ballStop = 0; double ballFX = 0, ballFY = 0;   // bouncing-ball movement
     bool mtBack = false;   // path: travelling back (reverse at end)
     int pathStep = 0; double pathPos = 0; int pathPause = 0; double fx = 0, fy = 0;
     int mtSpeed = 0, mtStopSpeed = 0, mtPause = 0, mtLen = 0, mtCos = 0, mtSin = 0, mtXO = 0, mtYO = 0, mtXD = 0, mtYD = 0, mtXS = 0, mtYS = 0; double mtCalc = 0;
-    // extension
-    ExtBase* ext = nullptr;
     // runtime
     int createdLoop = 0;
     int forEachIndex = 0;
@@ -92,6 +92,7 @@ struct OIL {
     std::vector<Obj*> sel;       // current selection
     int selStamp = -1;
     std::vector<Obj*> saved;     // child event save
+    std::vector<OIL*> self;      // just this one: what oilsOf() gives for a plain object
 };
 
 struct Trigger {   // list of group indices whose first condition matches
@@ -112,6 +113,12 @@ struct Run {
     int loopCount = 0;
     int totalLoops = 0;
     int evtCount = 0;           // event stamp for selections
+    std::vector<OIL*> touched;  // object lists the present event has selected in (stamp = evtCount)
+    void newEvent() { evtCount++; touched.clear(); }
+    void stamp(OIL* l) { if (l->selStamp != evtCount) { l->selStamp = evtCount; touched.push_back(l); } }
+    std::map<short, std::vector<OIL*>> qualOils;   // qualifier -> object lists
+    std::vector<Obj*> extObjs;  // objects with an extension, creation order
+    std::vector<std::vector<Obj*>> keepPool; size_t keepDepth = 0;   // scratch lists of filter(), kept to avoid allocating
     uint32_t rndSeed = 12345;
     std::vector<Value> gvals;
     std::vector<std::string> gstrs;
@@ -171,7 +178,7 @@ struct Run {
     void draw();
     // objects
     OIL* getOil(short oi);
-    void collectOils(short oi, std::vector<OIL*>& out);
+    const std::vector<OIL*>& oilsOf(short oi);   // the object's list, or those of all objects with the qualifier
     Obj* createObject(short oi, int x, int y, int layer, short hfii);
     std::vector<int> fireGroups;   // Freddy in Space: the events that fire the gun
     void fireGun();
@@ -186,6 +193,8 @@ struct Run {
     Obj* exprObject(short oi);
     void setSelection(short oi, const std::vector<Obj*>& v);
     template<class F> bool filter(short oi, bool neg, F pred);
+    template<class F> bool pick(short oi, bool neg, F pred);     // same, for a test that evaluates no expression
+    static bool constant(const Param& p, int& v);                // the parameter is a plain number
     // events
     void runList(const std::vector<int>& list);
     bool evalGroup(int gi);
@@ -245,16 +254,37 @@ Value vSubPub(const Value& a, const Value& b);
 extern Run* gRun;
 
 template<class F> bool Run::filter(short oi, bool neg, F pred) {
-    std::vector<OIL*> ls; collectOils(oi, ls);
+    const std::vector<OIL*>& ls = oilsOf(oi);
     int total = 0;
     for (OIL* l : ls) {
-        auto& s = selected(l);
-        std::vector<Obj*> keep;
-        for (Obj* o : s) if ((bool)pred(o) != neg) keep.push_back(o);
-        s.swap(keep);
-        total += (int)s.size();
+        selected(l);
+        if (keepPool.size() <= keepDepth) keepPool.resize(keepDepth + 1);
+        std::vector<Obj*> keep; keep.swap(keepPool[keepDepth++]); keep.clear();
+        for (size_t k = 0; k < l->sel.size(); k++) { Obj* o = l->sel[k]; if ((bool)pred(o) != neg) keep.push_back(o); }
+        l->sel.swap(keep);
+        keep.swap(keepPool[--keepDepth]);
+        total += (int)l->sel.size();
     }
     return total > 0;
 }
-
-
+template<class F> bool Run::pick(short oi, bool neg, F pred) {
+    const std::vector<OIL*>& ls = oilsOf(oi);
+    size_t total = 0;
+    for (OIL* l : ls) {
+        auto& s = l->sel;
+        if (l->selStamp != evtCount) {
+            stamp(l); s.clear();
+            for (Obj* o : l->objs) if (!o->dead && (bool)pred(o) != neg) s.push_back(o);
+        } else {
+            size_t w = 0;
+            for (size_t k = 0; k < s.size(); k++) if ((bool)pred(s[k]) != neg) s[w++] = s[k];
+            s.resize(w);
+        }
+        total += s.size();
+    }
+    return total > 0;
+}
+inline bool Run::constant(const Param& p, int& v) {
+    if (!p.hasExp) { v = p.code == 10 || p.code == 11 || p.code == 3 || p.code == 50 ? p.s1 : p.i1; return true; }
+    return p.exp.constInt(v);
+}

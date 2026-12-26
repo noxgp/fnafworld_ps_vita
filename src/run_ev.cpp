@@ -18,15 +18,14 @@ struct SelSave {
 };
 static SelSave saveSel(Run* rh) {
     SelSave s; s.evt = rh->evtCount;
-    for (OIL* l : rh->oilList) if (l->selStamp == rh->evtCount) s.v.push_back({l, l->sel});
+    for (OIL* l : rh->touched) if (l->selStamp == rh->evtCount) s.v.push_back({l, l->sel});
     s.actionOn = rh->actionOn; s.actObj = rh->actObj; s.actOil = rh->actOil; s.loopIdx = rh->actionLoopIdx;
     s.g = rh->curGroup; s.gi = rh->curGroupIndex;
     return s;
 }
 static void restoreSel(Run* rh, SelSave& s) {
-    rh->evtCount++;
-    int stamp = rh->evtCount;
-    for (auto& kv : s.v) { kv.first->sel = kv.second; kv.first->selStamp = stamp; }
+    rh->newEvent();
+    for (auto& kv : s.v) { kv.first->sel.swap(kv.second); rh->stamp(kv.first); }
     // OILs not saved: they were "untouched": leave stamp old => all objects
     rh->actionOn = s.actionOn; rh->actObj = s.actObj; rh->actOil = s.actOil; rh->actionLoopIdx = s.loopIdx;
     rh->curGroup = s.g; rh->curGroupIndex = s.gi;
@@ -141,7 +140,7 @@ bool Run::evalCond(Evt& c, bool first) {
             case CODE(-1, -43): {  // start child event: restore selection
                 if (!c.p.empty() && !c.p[0].ois.empty() && !childStack.empty()) {
                     auto& m = childStack.back();
-                    for (auto& kv : m) { kv.first->sel = kv.second; kv.first->selStamp = evtCount; if (ENVC("FNAF_CHDBG")) LOG("child restore oi=%d n=%d\n", kv.first->oi, (int)kv.second.size()); }
+                    for (auto& kv : m) { kv.first->sel = kv.second; stamp(kv.first); if (ENVC("FNAF_CHDBG")) LOG("child restore oi=%d n=%d\n", kv.first->oi, (int)kv.second.size()); }
                 }
                 return R(true);
             }
@@ -203,7 +202,7 @@ bool Run::evalCond(Evt& c, bool first) {
             case CODE(-6, -7): {   // click on object
                 if (!(clickCount > 0 && (c.p[0].s1 & 0xFF) == 0)) return false;
                 int mx = mouseX, my = mouseY;
-                if (ENVC("FNAF_CLICKLOG")) { std::vector<OIL*> ls; collectOils(c.p[1].oi, ls); for (OIL* l : ls) for (Obj* q : l->objs) { int a1, b1, a2, b2; bbox(q, a1, b1, a2, b2); LOG("click %d,%d win %d,%d on %s box %d,%d-%d,%d L%d xy=%d,%d hot=%d,%d sz=%d,%d sc=%.2f oe=%x\n", mx, my, winX, winY, q->def->name.c_str(), a1, b1, a2, b2, q->layer, q->x, q->y, q->hotX, q->hotY, q->imgW, q->imgH, q->scaleX, q->def->oeFlags); } }
+                if (ENVC("FNAF_CLICKLOG")) { const std::vector<OIL*>& ls = oilsOf(c.p[1].oi); for (OIL* l : ls) for (Obj* q : l->objs) { int a1, b1, a2, b2; bbox(q, a1, b1, a2, b2); LOG("click %d,%d win %d,%d on %s box %d,%d-%d,%d L%d xy=%d,%d hot=%d,%d sz=%d,%d sc=%.2f oe=%x\n", mx, my, winX, winY, q->def->name.c_str(), a1, b1, a2, b2, q->layer, q->x, q->y, q->hotX, q->hotY, q->imgW, q->imgH, q->scaleX, q->def->oeFlags); } }
                 const bool any = app->name.find("World") != std::string::npos;
                 { bool rr = filter(c.p[1].oi, false, [&](Obj* o) { bool pi = pointIn(o, mx, my); if (ENVC("FNAF_CLICKLOG")) LOG("  pointIn %s -> %d\n", o->def->name.c_str(), (int)pi); return (any || (o->visible && o->shown && layerOn(o))) && pi; }); if (ENVC("FNAF_CLICKLOG")) LOG("  result %d grp %d line %d\n", (int)rr, curGroupIndex, curGroup ? curGroup->line : -1); return rr; }
             }
@@ -215,60 +214,67 @@ bool Run::evalCond(Evt& c, bool first) {
     // ---------------------------------------------------------------- object conditions
     short oi = c.oi;
     if (!c.p.empty() && c.p[0].code == 68 && hi != -34) {
-        return filter(oi, false, [&](Obj* o) { return evalMultiVar(this, o, c.p[0], false); });
+        return pick(oi, false, [&](Obj* o) { return evalMultiVar(this, o, c.p[0], false); });
     }
+    int k0;   // the usual case: comparing with a plain number
     switch (hi) {
         case -1:   // compare animation frame
+            if (constant(c.p[0], k0)) return pick(oi, neg, [&](Obj* o) { return compareInts(o->raAnimFrame, k0, c.p[0].exp.cmp); });
             return filter(oi, neg, [&](Obj* o) { return compareInts(o->raAnimFrame, evalInt(c.p[0]), c.p[0].exp.cmp); });
         case -2: { // animation finished
             int an = c.p[0].hasExp ? evalInt(c.p[0]) : c.p[0].s1;
             if (first && curTrigger == 4) {
                 if (an != trigParam0 || !trigObj) return false;
-                std::vector<OIL*> ls; collectOils(oi, ls);
+                const std::vector<OIL*>& ls = oilsOf(oi);
                 if (std::find(ls.begin(), ls.end(), trigObj->oil) == ls.end()) return false;
                 setSelection(oi, {trigObj});
                 return true;
             }
-            return filter(oi, neg, [&](Obj* o) { return an == o->raAnimOn && o->raAnimNumberOfFrame == 0; });
+            return pick(oi, neg, [&](Obj* o) { return an == o->raAnimOn && o->raAnimNumberOfFrame == 0; });
         }
         case -3: {
             int an = c.p[0].hasExp ? evalInt(c.p[0]) : c.p[0].s1;
-            return filter(oi, neg, [&](Obj* o) { return an == o->raAnimOn && o->raAnimNumberOfFrame != 0; });
+            return pick(oi, neg, [&](Obj* o) { return an == o->raAnimOn && o->raAnimNumberOfFrame != 0; });
         }
         case -4: { // overlapping
             short oi2 = c.p[0].oi;
-            std::vector<OIL*> ls2; collectOils(oi2, ls2);
-            std::vector<Obj*> others;
-            for (OIL* l : ls2) { auto& s = selected(l); others.insert(others.end(), s.begin(), s.end()); }
-            std::vector<OIL*> ls; collectOils(oi, ls);
-            int before = 0, after = 0;
+            const std::vector<OIL*>& ls2 = oilsOf(oi2);
+            size_t nOthers = 0; for (OIL* l : ls2) nOthers += selected(l).size();
+            const std::vector<OIL*>& ls = oilsOf(oi);
+            size_t before = 0; for (OIL* l : ls) before += selected(l).size();
+            if (!before) return false;
+            if (!nOthers) { if (!neg) for (OIL* l : ls) l->sel.clear(); return neg; }
+            std::vector<Obj*> others; others.reserve(nOthers);
+            for (OIL* l : ls2) others.insert(others.end(), l->sel.begin(), l->sel.end());
+            size_t after = 0;
             std::vector<Obj*> hitOthers;
             for (OIL* l : ls) {
-                auto& s = selected(l); before += (int)s.size();
-                std::vector<Obj*> keep;
-                for (Obj* o : s) {
-                    bool hit = false;
-                    for (Obj* b : others) if (collide(o, b)) { hit = true; if (!neg) hitOthers.push_back(b); }
-                    if (hit != neg) keep.push_back(o);
+                auto& s = l->sel; size_t w = 0;
+                for (size_t k = 0; k < s.size(); k++) {
+                    Obj* o = s[k]; bool hit = false;
+                    for (Obj* b : others) if (collide(o, b)) { hit = true; if (neg) break; hitOthers.push_back(b); }
+                    if (hit != neg) s[w++] = o;
                 }
-                s.swap(keep); after += (int)s.size();
+                s.resize(w); after += w;
             }
-            if (neg) return after == before && before > 0;
+            if (neg) return after == before;
             if (after == 0) return false;
             for (OIL* l : ls2) {
-                auto& s = selected(l); std::vector<Obj*> keep;
-                for (Obj* o : s) if (std::find(hitOthers.begin(), hitOthers.end(), o) != hitOthers.end()) keep.push_back(o);
-                s.swap(keep);
+                auto& s = selected(l); size_t w = 0;
+                for (size_t k = 0; k < s.size(); k++) if (std::find(hitOthers.begin(), hitOthers.end(), s[k]) != hitOthers.end()) s[w++] = s[k];
+                s.resize(w);
             }
             return true;
         }
-        case -7: return filter(oi, neg, [&](Obj* o) { return !o->mv || (o->mv->type == 5 ? o->mtSpeed == 0 : o->mv->type == 4 ? o->rcSpeed == 0 : o->mvStopped); });
+        case -7: return pick(oi, neg, [&](Obj* o) { return !o->mv || (o->mv->type == 5 ? o->mtSpeed == 0 : o->mv->type == 4 ? o->rcSpeed == 0 : o->mvStopped); });
         case -8: {  // facing direction mask
             int mask = c.p[0].hasExp ? (1 << (evalInt(c.p[0]) & 31)) : c.p[0].i1;
-            return filter(oi, neg, [&](Obj* o) { return (mask >> (o->rcDir & 31)) & 1; });
+            return pick(oi, neg, [&](Obj* o) { return (mask >> (o->rcDir & 31)) & 1; });
         }
-        case -16: return filter(oi, neg, [&](Obj* o) { return compareInts(o->y, evalInt(c.p[0]), c.p[0].exp.cmp); });
-        case -17: return filter(oi, neg, [&](Obj* o) { return compareInts(o->x, evalInt(c.p[0]), c.p[0].exp.cmp); });
+        case -16: if (constant(c.p[0], k0)) return pick(oi, neg, [&](Obj* o) { return compareInts(o->y, k0, c.p[0].exp.cmp); });
+            return filter(oi, neg, [&](Obj* o) { return compareInts(o->y, evalInt(c.p[0]), c.p[0].exp.cmp); });
+        case -17: if (constant(c.p[0], k0)) return pick(oi, neg, [&](Obj* o) { return compareInts(o->x, k0, c.p[0].exp.cmp); });
+            return filter(oi, neg, [&](Obj* o) { return compareInts(o->x, evalInt(c.p[0]), c.p[0].exp.cmp); });
         case -20: case -21: {
             if (first && curTrigger == 5 && trigObj && trigParam0 == hi) { setSelection(oi, {trigObj}); return trigObj->oi == oi; }
             if (hi == -21) return filter(oi, neg, [&](Obj* o) { return o->mv && o->mv->type == 5 && o->pathStep >= (int)o->mv->steps.size(); });
@@ -276,7 +282,7 @@ bool Run::evalCond(Evt& c, bool first) {
         }
         case -22: {  // near borders
             int d = evalInt(c.p[0]);
-            return filter(oi, neg, [&](Obj* o) {
+            return pick(oi, neg, [&](Obj* o) {
                 int x1, y1, x2, y2; bbox(o, x1, y1, x2, y2);
                 return x1 <= winX + d || x2 >= winX + app->w - d || y1 <= winY + d || y2 >= winY + app->h - d;
             });
@@ -311,7 +317,7 @@ bool Run::evalCond(Evt& c, bool first) {
         }
         case -27: case -42: case -43: case -19: case -5: case -6: case -9: case -10: case -11: case -12: case -13: case -14: case -15: case -18: case -30: case -31: case -35: case -36: case -37: case -38: case -39: case -40: case -44: case -45: case -46: case -47: case -48: case -49: {
             if (hi == -30 && c.p.size() == 2 && c.p[0].code == 19) {   // number of objects in a zone (standard Fusion)
-                int n = 0; std::vector<OIL*> ls; collectOils(oi, ls);
+                int n = 0; const std::vector<OIL*>& ls = oilsOf(oi);
                 for (OIL* l : ls) for (Obj* o : selected(l)) if (!o->dead && o->x >= c.p[0].x1 && o->x <= c.p[0].x2 && o->y >= c.p[0].y1 && o->y <= c.p[0].y2) n++;
                 return R(compareInts(n, evalInt(c.p[1]), c.p[1].exp.cmp));
             }
@@ -328,7 +334,11 @@ bool Run::evalCond(Evt& c, bool first) {
                 if (hi == -15 && c.p.size() == 1) return filter(oi, neg, [&](Obj* o) { return compareInts(o->rcSpeed, evalInt(c.p[0]), c.p[0].exp.cmp); });
                 break;
             }
-            int cmp = c.p[1].exp.cmp;
+            int cmp = c.p[1].exp.cmp, idx0;
+            if ((c.p[0].hasExp ? constant(c.p[0], idx0) : (idx0 = c.p[0].s1, true)) && constant(c.p[1], k0) && c.p[1].hasExp)
+                return pick(oi, neg, [&](Obj* o) {
+                    if (idx0 >= 0 && idx0 < (int)o->values.size()) { const Value& v = o->values[idx0]; if (v.t == Value::INT) return compareInts(v.i, k0, cmp); }
+                    Value* v = objValue(o, idx0); return v && compareValues(*v, Value(k0), cmp); });
             return filter(oi, neg, [&](Obj* o) {
                 int idx = c.p[0].hasExp ? evalInt(c.p[0]) : c.p[0].s1;
                 Value* v = objValue(o, idx);
@@ -338,19 +348,19 @@ bool Run::evalCond(Evt& c, bool first) {
         }
         // an object on a hidden layer counts as hidden (the title's confirm box hides the menu layer, whose
         // Continue button sits under "No")
-        case -28: return filter(oi, neg, [&](Obj* o) { return !o->visible || !o->shown || !layerOn(o); });
-        case -29: return filter(oi, neg, [&](Obj* o) { return o->visible && o->shown && layerOn(o); });
+        case -28: return pick(oi, neg, [&](Obj* o) { return !o->visible || !o->shown || !layerOn(o); });
+        case -29: return pick(oi, neg, [&](Obj* o) { return o->visible && o->shown && layerOn(o); });
         case -32: {
             int n = selCount(oi);
             return R(compareInts(n, evalInt(c.p[0]), c.p[0].exp.cmp));
         }
         case -33: {
-            std::vector<OIL*> ls; collectOils(oi, ls);
+            const std::vector<OIL*>& ls = oilsOf(oi);
             int n = 0; for (OIL* l : ls) for (Obj* o : l->objs) if (!o->dead) n++;
             return R(n == 0);
         }
         case -34: {  // pick one at random
-            std::vector<OIL*> ls; collectOils(oi, ls);
+            const std::vector<OIL*>& ls = oilsOf(oi);
             std::vector<Obj*> all;
             for (OIL* l : ls) { auto& s = selected(l); all.insert(all.end(), s.begin(), s.end()); }
             if (all.empty()) return false;
@@ -364,7 +374,7 @@ bool Run::evalCond(Evt& c, bool first) {
             auto it = forEachCur.find(id);
             if (it == forEachCur.end() || !it->second) return false;
             Obj* o = it->second;
-            std::vector<OIL*> ls; collectOils(oi, ls);
+            const std::vector<OIL*>& ls = oilsOf(oi);
             if (std::find(ls.begin(), ls.end(), o->oil) == ls.end()) return false;
             setSelection(oi, {o});
             return curLoopId == -1000 - id;
@@ -372,13 +382,14 @@ bool Run::evalCond(Evt& c, bool first) {
         default: break;
     }
     if (lo == 7 && hi == -81) {
+        if (c.p[0].hasExp && constant(c.p[0], k0)) return pick(oi, neg, [&](Obj* o) { return o->cval.t == Value::INT ? compareInts(o->cval.i, k0, c.p[0].exp.cmp) : compareValues(o->cval, Value(k0), c.p[0].exp.cmp); });
         return filter(oi, neg, [&](Obj* o) { return compareValues(o->cval, evalExpr(c.p[0].exp), c.p[0].exp.cmp); });
     }
     if (lo >= 32 && hi <= -81) {
         int num = -hi - 81;
         if (first && curTrigger == 6) {
             if (!trigObj || trigParam0 != code) return false;
-            std::vector<OIL*> ls; collectOils(oi, ls);
+            const std::vector<OIL*>& ls = oilsOf(oi);
             if (std::find(ls.begin(), ls.end(), trigObj->oil) == ls.end()) return false;
             setSelection(oi, {trigObj});
             bool r = extCondition(this, trigObj, num, c);
@@ -565,7 +576,7 @@ void Run::execAction(Evt& a) {
         case 58: { int mn = 0; for (Obj* x : objects) mn = std::min(mn, x->z); o->z = mn - 1; return; }
         case 59: case 60: {
             Obj* other = nullptr;
-            std::vector<OIL*> ls; collectOils(a.p[0].oi, ls);
+            const std::vector<OIL*>& ls = oilsOf(a.p[0].oi);
             for (OIL* l : ls) { auto& s = selected(l); if (!s.empty()) { other = s[0]; break; } }
             if (!other || other == o) return;
             if (hi == 59) { if (o->z > other->z) { for (Obj* x : objects) if (x->z >= other->z && x != o) x->z++; o->z = other->z - 1; } }
@@ -624,7 +635,6 @@ void Run::callActions(int gi) {
     }
     childPending = false; childParam = nullptr;
     actionOn = true;
-    std::vector<bool> isObjAct(g.a.size());
     std::map<size_t, std::vector<Obj*>> createAt;
     // Objects made by this event, with the number of the action that made them. An action that stands before it must
     // not reach them when the list is repeated: "destroy the old box, create a new one" destroyed the new one too.
@@ -633,18 +643,17 @@ void Run::callActions(int gi) {
         size_t n = objects.size(); execAction(a);
         for (size_t q = n; q < objects.size(); q++) born.emplace(objects[q], i);
     };
-    for (size_t i = 0; i < g.a.size(); i++) { short lo = (short)(g.a[i].code & 0xFFFF); isObjAct[i] = lo >= 0; }
     for (int k = 0; ; k++) {
         bool any = false;
         for (size_t i = 0; i < g.a.size(); i++) {
             Evt& a = g.a[i];
             if (fr == nullptr) return;
-            if (!isObjAct[i]) {
+            if ((short)(a.code & 0xFFFF) < 0) {
                 if (gWorld && a.code == CODE(-5, 0) && !a.p.empty() && a.p[0].posParent != -1) {
                     // Fusion repeats "create at an object's position" for every selected object (the swirls of
                     // Jumpscare appear over all enemies, not only the first)
                     if (k == 0) {
-                        std::vector<OIL*> ls; collectOils(a.p[0].posParent, ls);
+                        const std::vector<OIL*>& ls = oilsOf(a.p[0].posParent);
                         for (OIL* l : ls) for (Obj* o : selected(l)) if (!o->dead) {
                             bool same = false;   // several on the very same spot (eight stars that have flown together): one is enough
                             for (Obj* q : createAt[i]) if (q->x == o->x && q->y == o->y && q->layer == o->layer) { same = true; break; }
@@ -659,11 +668,9 @@ void Run::callActions(int gi) {
                 if (k == 0) { actObj = nullptr; actOil = nullptr; actionLoopIdx = 0; run(a, i); }
                 continue;
             }
-            std::vector<OIL*> ls; collectOils(a.oi, ls);
-            std::vector<Obj*> list;
-            for (OIL* l : ls) { auto& s = selected(l); list.insert(list.end(), s.begin(), s.end()); }
-            if (k < (int)list.size()) {
-                Obj* o = list[k];
+            Obj* o = nullptr;
+            { size_t at = k; for (OIL* l : oilsOf(a.oi)) { auto& s = selected(l); if (!o && at < s.size()) o = s[at]; at -= std::min(at, s.size()); } }
+            if (o) {
                 if (o->dead && a.code != CODE(2, 24)) { any = true; continue; }
                 if (!born.empty()) { auto b = born.find(o); if (b != born.end() && b->second > i) { any = true; continue; } }
                 actObj = o; actOil = o->oil; actionLoopIdx = k;
@@ -687,7 +694,7 @@ void Run::callActions(int gi) {
         std::map<OIL*, std::vector<Obj*>> m;
         for (size_t i = 0; i + 1 < cp->ois.size(); i += 2) {
             short oi = cp->ois[i];
-            std::vector<OIL*> ls; collectOils(oi, ls);
+            const std::vector<OIL*>& ls = oilsOf(oi);
             for (OIL* l : ls) m[l] = selected(l);
         }
         // also inherit outer saved selections
@@ -704,7 +711,7 @@ void Run::callActions(int gi) {
 void Run::fireGun() {
     for (int gi : fireGroups) {
         Group& g = fr->groups[gi];
-        curGroup = &g; curGroupIndex = gi; evtCount++;
+        curGroup = &g; curGroupIndex = gi; newEvent();
         bool ok = true; for (auto& c : g.c) if (c.code != CODE(-4, -8) && !evalCond(c, false)) { ok = false; break; }
         if (ok) { callActions(gi); return; }
     }
@@ -715,7 +722,7 @@ bool Run::evalGroup(int gi) {
     if (g.flags & 0x4000) return false;
     if (g.c.empty()) return false;
     curGroup = &g; curGroupIndex = gi;
-    evtCount++;
+    newEvent();
     // OR handling
     if (g.hasOr < 0) { g.hasOr = 0; for (auto& c : g.c) if (c.code == CODE(-1, -25) || c.code == CODE(-1, -24)) { g.hasOr = 1; break; } }
     const bool hasOr = g.hasOr == 1;
@@ -736,13 +743,12 @@ bool Run::evalGroup(int gi) {
     while (i < g.c.size()) {
         size_t j = i;
         while (j < g.c.size() && g.c[j].code != CODE(-1, -25) && g.c[j].code != CODE(-1, -24)) j++;
-        evtCount++;
-        int stamp = evtCount;
+        newEvent();
         bool ok = true;
         for (size_t k = i; k < j; k++) if (!evalCond(g.c[k], firstBlock && k == i)) { ok = false; break; }
         if (ok) {
             anyTrue = true;
-            for (OIL* l : oilList) if (l->selStamp == stamp) {
+            for (OIL* l : touched) if (l->selStamp == evtCount) {
                 auto& u = uni[l];
                 for (Obj* o : l->sel) if (std::find(u.begin(), u.end(), o) == u.end()) u.push_back(o);
             }
@@ -751,8 +757,8 @@ bool Run::evalGroup(int gi) {
         i = j + 1;
     }
     if (!anyTrue) return false;
-    evtCount++;
-    for (auto& kv : uni) { kv.first->sel = kv.second; kv.first->selStamp = evtCount; }
+    newEvent();
+    for (auto& kv : uni) { kv.first->sel.swap(kv.second); stamp(kv.first); }
     callActions(gi);
     return true;
 }
@@ -783,7 +789,7 @@ void Run::fireObjectTrigger(int code, Obj* o, int param0) {
             std::vector<int> mine;
             for (int gi : it->second) {
                 Evt& c = fr->groups[gi].c[0];
-                std::vector<OIL*> ls; collectOils(c.oi, ls);
+                const std::vector<OIL*>& ls = oilsOf(c.oi);
                 if (std::find(ls.begin(), ls.end(), o->oil) != ls.end()) mine.push_back(gi);
             }
             if (!mine.empty()) runTrigger(mine);
@@ -861,7 +867,7 @@ bool Run::step() {
     }
     for (int k = 0; k < 256; k++) { bool d = plat::keyDown(k); keysPressed[k] = d && !keys[k]; keys[k] = d; }
     // extensions & animations
-    for (size_t i = 0; i < objects.size(); i++) { Obj* o = objects[i]; if (!o->dead && o->ext) o->ext->handle(this); }
+    for (size_t i = 0; i < extObjs.size(); i++) { Obj* o = extObjs[i]; if (!o->dead && o->ext) o->ext->handle(this); }
     moveObjects();
     for (size_t i = 0; i < objects.size(); i++) { Obj* o = objects[i]; if (!o->dead && o->hasAnim) animate(o); }
     if (nextFrame >= 0) return true;
@@ -882,7 +888,16 @@ bool Run::step() {
     // main events
     curTrigger = 0;
     runList(topList);
-    for (Obj* o : objects) if (!o->dead && o->ext) o->ext->endLoop(this);
+    for (size_t i = 0; i < extObjs.size(); i++) { Obj* o = extObjs[i]; if (!o->dead && o->ext) o->ext->endLoop(this); }
     flushDestroyed();
+    if (ENVC("FNAF_HASH")) {   // test: fingerprint of the whole game state, to compare two builds
+        static uint64_t h = 1469598103934665603ull; auto mix = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+        mix(rndSeed); mix(objects.size()); mix((uint64_t)winX << 20 ^ winY);
+        for (Obj* o : objects) {
+            mix(o->oi); mix((uint32_t)o->x); mix((uint32_t)o->y); mix(o->z); mix(o->layer); mix(o->img); mix(o->visible * 2 + o->shown); mix(o->blend); mix(o->rcDir); mix(o->raAnimOn); mix(o->raAnimFrame); mix(o->flags); mix(o->ink);
+            for (auto& v : o->values) mix((uint64_t)(int64_t)(v.getDouble() * 1000)); mix((uint64_t)(int64_t)(o->cval.getDouble() * 1000)); for (char c : o->text) mix((uint8_t)c);
+        }
+        if (loopCount % 60 == 0) LOG("hash f%d L%d %016llx n=%d\n", frameIndex, loopCount, (unsigned long long)h, (int)objects.size());
+    }
     return !quit;
 }

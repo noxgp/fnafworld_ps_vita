@@ -319,6 +319,13 @@ void streamClear() {   // a new frame: what is still queued belongs to the old o
     SDL_LockMutex(stMutex); for (int h : stQueue) stPending.erase(h); stQueue.clear(); SDL_UnlockMutex(stMutex);
 }
 
+const uint8_t* maskOf(int h) {
+    const ImgInfo* ii = info(h);
+    if (h >= CUSTOM_BASE || !ii || ii->tf == 3) return nullptr;
+    auto it = masks.find(h);
+    if (it == masks.end()) { std::vector<uint8_t> b = blobOf(h); makeMask(h, *ii, b); it = masks.find(h); }
+    return it->second.data();
+}
 bool alphaAt(int h, int px, int py) {
     if (h >= CUSTOM_BASE) return true;
     const ImgInfo* ii = info(h); if (!ii) return false;
