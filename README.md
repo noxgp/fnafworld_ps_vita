@@ -11,10 +11,29 @@ This is not an emulator. It is a Clickteam Fusion runtime written from scratch i
 - Full game: overworld, battles, chips, bytes, shops, party select, dungeons
 - 60 fps, stretched to the full Vita screen
 - **Extra animations from the PC version** (optional): enemies, your party, challengers and shopkeepers move like on PC
-- **Pause menu** (START): Resume, FPS counter on/off, PC animations on/off, PC screen effects on/off, on-screen joystick on/off, Quit to title
+- **PC OPTIONS**: everything taken from the PC version, each with its own switch (see below)
+- **Pause menu** (START): Resume, FPS counter, PC OPTIONS, Quit to title
 - Touch controls and physical buttons
 - Your own LiveArea icon, background and start button (optional)
 - Saves to `ux0:data/fnafworld/` (kept when you reinstall)
+
+### PC OPTIONS
+
+On the NEW GAME / CONTINUE screen (□) and in the pause menu:
+
+| Switch | What it does |
+|---|---|
+| PC INTRO * | The PC version's intro before the title screen: off, on the first start, or always (START skips it) |
+| PC ENDING SCENE * | The scene after Chica's Magic Rainbow that the Android version cut |
+| PC ANIMATIONS * | The PC version's extra animation frames |
+| PC EFFECTS | Tilted map, warped glitched world, tunnels, foxy.exe and Freddy in Space |
+| PC DIALOGUE * | The PC version's lines for 8-bit Fredbear and the endings |
+| PC MUSIC * | Full-length music instead of the short Android cuts |
+| PC PLATFORMS | The four extra platforms in Rainbow Adventure |
+| JOYSTICK | On-screen joystick; off puts PARTY / CHIPS / BYTES / SAVE bottom-left, as on the PC |
+| SHOW FPS | FPS counter in the corner |
+
+\* needs your PC `.exe` in the data tool.
 
 ### Coming in v2.0: Vita Options
 
@@ -34,6 +53,7 @@ The **VITA OPTIONS** button is already on the NEW GAME / CONTINUE screen and unl
 | D-pad / left stick | Walk |
 | □ / △ / ○ | Attack 1 / 2 / 3 in battle |
 | □ / Down | Fire / crouch in Freddy in Space |
+| □ | PC OPTIONS on the NEW GAME / CONTINUE screen |
 | L | Switch party in battle |
 | R (hold) | RUN in battle |
 | ✕ | Continue dialogue; jump in platform minigames (hold for a higher jump); drop the line when fishing |
@@ -54,7 +74,7 @@ In short:
 2. Unzip the DataTool and put into its folder:
    - `FNaFWorld_Vita.vpk`
    - your FNaF World Android APK
-   - optional: your PC FNaF World `.exe` (for the PC animations and full-length music; just copy it, don't run it)
+   - optional: your PC FNaF World `.exe` (for the PC intro, ending scene, animations, dialogue and full-length music; just copy it, don't run it)
    - optional: `icon.png` and `bg.png` (your own LiveArea icon and background) and `startup.png` (the start button; made from `bg.png` if missing)
 3. Run the convert script:
    - **Windows:** double-click `convert.bat` (install Python from python.org first and tick *"Add python.exe to PATH"*)
@@ -78,7 +98,7 @@ python tools/customize_vpk.py FNaFWorld_Vita.vpk icon.png bg.png [startup.png]  
 
 - **Fonts are substituted.** The game's own fonts aren't in the APK, so text uses DejaVu Sans.
 - The game data is large (about 400 MB of pictures); the first time an area is entered takes a moment to load.
-- **PC-only scenes** (intro, the extra room, the second cinematic and the endings) are planned for a later version.
+- Two PC-only places are still missing: the house in Fazbear Hills and the second cinematic.
 
 ## Building from source
 
@@ -104,8 +124,8 @@ The Linux build also runs headless for automated tests: `FNAF_HEADLESS=1 FNAF_SC
 | `src/ext.cpp` | Extensions: Ini, Clock and others |
 | `src/plat_sdl.cpp` | SDL2 backend: rendering, input mapping, pause menu, audio mixer, fonts (Vita and Linux) |
 | `patches/` | SDL2 Vita renderer patch for RGBA4444 textures |
-| `tools/build_data.py` | APK (+ PC .exe) → Vita data: texture pack, OGG audio, PC animation table |
-| `tools/pcanim.py` | Reads the animation frames out of the PC version's .exe |
+| `tools/build_data.py` | APK (+ PC .exe) → Vita data: texture pack, OGG audio, PC animations, dialogue, scenes and music |
+| `tools/pcanim.py` | Reads pictures, texts and sounds out of the PC version's .exe |
 | `tools/customize_vpk.py` | Puts your own icon, LiveArea background and start button into the VPK |
 | `tools/convert.bat`, `tools/convert.command`, `tools/convert.sh` | One-click data tool for Windows / Mac / Linux and Android |
 | `tools/TUTORIAL.md` | Step-by-step installation guide |

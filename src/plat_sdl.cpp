@@ -738,7 +738,7 @@ namespace snd {
 static SDL_AudioDeviceID dev = 0;
 static const int NCH = 48;
 static const int OUT_RATE = 44100;
-struct Sample { std::vector<uint8_t> ogg; int rate = 0, channels = 0; bool ok = false; };
+struct Sample { std::vector<uint8_t> ogg; int rate = 0, channels = 0; bool ok = false, pc = false; };
 static std::vector<Sample> samples;
 struct Chan {
     int sound = -1; stb_vorbis* v = nullptr; int loops = 1; int vol = 100; bool paused = false;
@@ -807,16 +807,38 @@ void advance(int ms) {
     std::vector<uint8_t> tmp(frames * 4);
     mix(nullptr, tmp.data(), (int)tmp.size());
 }
+// The Android data has sounds 0-294 (Update 2 uses the last ones). pNNNN.ogg: full-length PC music and PC-only sounds.
+static const int NSOUND = 320;
+static bool gHavePcMusic = false;
+static void loadSample(int i, bool pc) {
+    Sample& sm = samples[i]; sm = Sample();
+    char n[64]; snprintf(n, sizeof n, "snd/%c%04d.ogg", pc ? 'p' : 's', i);
+    sm.ogg = readFile(data_path(n)); sm.pc = pc;
+    if (sm.ogg.empty()) return;
+    int err; stb_vorbis* v = stb_vorbis_open_memory(sm.ogg.data(), (int)sm.ogg.size(), &err, nullptr);
+    if (v) { stb_vorbis_info inf = stb_vorbis_get_info(v); sm.rate = inf.sample_rate; sm.channels = inf.channels; sm.ok = true; stb_vorbis_close(v); }
+}
+static std::vector<char> hasPc, hasAndroid;
 static void loadSamples() {
-    samples.resize(256);
-    for (int i = 0; i < 256; i++) {
-        char n[64]; snprintf(n, sizeof n, "snd/s%04d.ogg", i);
-        samples[i].ogg = readFile(data_path(n));
-        if (!samples[i].ogg.empty()) {
-            int err; stb_vorbis* v = stb_vorbis_open_memory(samples[i].ogg.data(), (int)samples[i].ogg.size(), &err, nullptr);
-            if (v) { stb_vorbis_info inf = stb_vorbis_get_info(v); samples[i].rate = inf.sample_rate; samples[i].channels = inf.channels; samples[i].ok = true; stb_vorbis_close(v); }
+    samples.resize(NSOUND); hasPc.assign(NSOUND, 0); hasAndroid.assign(NSOUND, 0);
+    for (int i = 0; i < NSOUND; i++) {
+        for (int pc = 0; pc < 2; pc++) {
+            char n[64]; snprintf(n, sizeof n, "snd/%c%04d.ogg", pc ? 'p' : 's', i);
+            if (FILE* f = fopen(data_path(n).c_str(), "rb")) { fclose(f); (pc ? hasPc : hasAndroid)[i] = 1; }
         }
+        if (!hasPc[i] && !hasAndroid[i]) continue;
+        if (hasPc[i] && hasAndroid[i]) gHavePcMusic = true;
+        loadSample(i, hasPc[i] && (plat::optPcMus || !hasAndroid[i]));
     }
+}
+bool havePcMusic() { return gHavePcMusic; }
+void switchPcMusic() {   // what is playing starts again with the other version of the track
+    SDL_LockAudioDevice(dev);
+    struct Again { int c, sound, loops; bool paused; }; std::vector<Again> again;
+    for (int c = 0; c < NCH; c++) if (ch[c].v && hasPc[ch[c].sound] && hasAndroid[ch[c].sound]) { again.push_back({c, ch[c].sound, ch[c].loops, ch[c].paused}); closeChan(ch[c]); }
+    for (int i = 0; i < NSOUND; i++) if (hasPc[i] && hasAndroid[i] && samples[i].pc != (plat::optPcMus != 0)) loadSample(i, plat::optPcMus != 0);
+    SDL_UnlockAudioDevice(dev);
+    for (auto& a : again) { play(a.sound, a.c, a.loops, -1); if (a.paused) pauseChannel(a.c, true); }
 }
 void shutdown() { if (dev) SDL_CloseAudioDevice(dev); }
 
@@ -887,9 +909,9 @@ int bindCustom[A_COUNT];
 // Extra Options (things the Android release doesn't have): camera arrows follow the map (1) or cycle (0),
 // right-stick cursor, menu blips, title-screen credit, loading icon
 #ifdef VITA_OPTIONS_LOCKED
-int optCamMap = 1, optStick = 1, optMenuSnd = 1, optCredit = 1, optLoadIcon = 1, optCRT = 0, optPcAnim = 1, optAuto = 0, optSkip = 1, optFast = 0, optHpBar = 0, optHideStick = 0, optFps = 0, optPcFx = 1;
+int optCamMap = 1, optStick = 1, optMenuSnd = 1, optCredit = 1, optLoadIcon = 1, optCRT = 0, optPcAnim = 1, optAuto = 0, optSkip = 1, optFast = 0, optHpBar = 0, optHideStick = 0, optFps = 0, optPcFx = 1, optPcIntro = 1, optPcEnd = 1, optPcText = 1, optPcMus = 1, optPcPlat = 1;
 #else
-int optCamMap = 1, optStick = 1, optMenuSnd = 1, optCredit = 1, optLoadIcon = 1, optCRT = 0, optPcAnim = 1, optAuto = 0, optSkip = 1, optFast = 0, optHpBar = 1, optHideStick = 0, optFps = 0, optPcFx = 1;
+int optCamMap = 1, optStick = 1, optMenuSnd = 1, optCredit = 1, optLoadIcon = 1, optCRT = 0, optPcAnim = 1, optAuto = 0, optSkip = 1, optFast = 0, optHpBar = 1, optHideStick = 0, optFps = 0, optPcFx = 1, optPcIntro = 1, optPcEnd = 1, optPcText = 1, optPcMus = 1, optPcPlat = 1;
 #endif
 static bool physBtn(const PadState& p, int b) {
     switch (b) { case 0: return p.cross; case 1: return p.circle; case 2: return p.square; case 3: return p.triangle;
@@ -904,8 +926,8 @@ void loadBindings() {
     FILE* f = fopen(bindFile().c_str(), "r"); if (!f) return;
     int p = 0; if (fscanf(f, "preset %d", &p) == 1) bindPreset = p ? 1 : 0;
     for (int i = 0; i < A_COUNT; i++) { int b; if (fscanf(f, " %d", &b) != 1) break; bindCustom[i] = (b >= -1 && b < 7) ? b : kClassic[i]; }
-    int e[14];
-    int n = fscanf(f, " extra %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &e[0], &e[1], &e[2], &e[3], &e[4], &e[5], &e[6], &e[7], &e[8], &e[9], &e[10], &e[11], &e[12], &e[13]);
+    int e[19];
+    int n = fscanf(f, " extra %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &e[0], &e[1], &e[2], &e[3], &e[4], &e[5], &e[6], &e[7], &e[8], &e[9], &e[10], &e[11], &e[12], &e[13], &e[14], &e[15], &e[16], &e[17], &e[18]);
     if (n >= 5) { optCamMap = !!e[0]; optStick = !!e[1]; optMenuSnd = !!e[2]; optCredit = !!e[3]; optLoadIcon = !!e[4]; }
     if (n >= 6) optCRT = !!e[5];
     if (n >= 7) optPcAnim = !!e[6];
@@ -916,6 +938,7 @@ void loadBindings() {
     if (n >= 12) optHideStick = !!e[11];
     if (n >= 13) optFps = !!e[12];
     if (n >= 14) optPcFx = !!e[13];
+    if (n >= 19) { optPcIntro = std::min(2, std::max(0, e[14])); optPcEnd = !!e[15]; optPcText = !!e[16]; optPcMus = !!e[17]; optPcPlat = !!e[18]; }
 #ifdef VITA_OPTIONS_LOCKED
     optAuto = 0; optFast = 0; optHpBar = 0; optSkip = 1; optLoadIcon = 1; optCredit = 1;
 #endif
@@ -925,7 +948,7 @@ void saveBindings() {
     FILE* f = fopen(bindFile().c_str(), "w"); if (!f) return;
     fprintf(f, "preset %d\n", bindPreset);
     for (int i = 0; i < A_COUNT; i++) fprintf(f, "%d ", bindCustom[i]);
-    fprintf(f, "\nextra %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", optCamMap, optStick, optMenuSnd, optCredit, optLoadIcon, optCRT, optPcAnim, optAuto, optSkip, optFast, optHpBar, optHideStick, optFps, optPcFx); fclose(f);
+    fprintf(f, "\nextra %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", optCamMap, optStick, optMenuSnd, optCredit, optLoadIcon, optCRT, optPcAnim, optAuto, optSkip, optFast, optHpBar, optHideStick, optFps, optPcFx, optPcIntro, optPcEnd, optPcText, optPcMus, optPcPlat); fclose(f);
 }
 static int AW = 1024, AH = 768;
 const std::vector<Touch>& touches() { return tch; }
@@ -1684,18 +1707,17 @@ static bool pausable(Run* rh) { int f = rh->frameIndex; if (gWorld) return f > 2
 static void pauseClose() { pz.on = false; pz.waitRelease = true; snd::pauseDevice(false); }
 // returns true while paused: the game neither steps nor gets input
 bool havePcAnims(); void setPcAnims(bool on); static void switchPcAnims(Run* rh);
-// items: RESUME, SHOW FPS, [PC ANIMS ON/OFF (FNaF World with pcanim.map)], QUIT
+#ifdef VITA_OPTIONS_LOCKED
+#define VO_LABEL "VITA OPTIONS (V2.0)"
+#define VO_PAUSE "VITA OPTIONS  LOCKED"   // the pixel font has no digits or brackets
+#else
+#define VO_LABEL "VITA OPTIONS"
+#define VO_PAUSE VO_LABEL
+#endif
+// items: RESUME, [FNaF World: SHOW FPS, PC OPTIONS, VITA OPTIONS], QUIT
 static std::vector<std::string> pzItems() {
     std::vector<std::string> v = {"RESUME"};
-    if (gWorld) v.push_back(plat::optFps ? "SHOW FPS  ON" : "SHOW FPS  OFF");
-#ifdef VITA_OPTIONS_LOCKED
-    // v1.x: two quick switches here; the full Vita Options come in v2.0
-    if (gWorld && havePcAnims()) v.push_back(plat::optPcAnim ? "PC ANIMS  ON" : "PC ANIMS  OFF");
-    if (gWorld) v.push_back(plat::optPcFx ? "PC EFFECTS  ON" : "PC EFFECTS  OFF");
-    if (gWorld) v.push_back(plat::optHideStick ? "JOYSTICK  OFF" : "JOYSTICK  ON");
-#else
-    if (gWorld) v.push_back("VITA OPTIONS");
-#endif
+    if (gWorld) { v.push_back(plat::optFps ? "SHOW FPS  ON" : "SHOW FPS  OFF"); v.push_back("PC OPTIONS"); v.push_back(VO_PAUSE); }
     v.push_back(gWorld ? "QUIT TO TITLE" : "QUIT TO MENU");
     return v;
 }
@@ -1710,6 +1732,7 @@ static int pzY(Run* rh, int k, int n) {   // centre line of item k, in game pixe
 // (button under CONTINUE, or △) and from the pause menu. Buttons are drawn by the port in the style of the
 // game's purple menu buttons.
 static struct VitaUI {
+    bool pc = false;   // PC OPTIONS (true) or VITA OPTIONS
     bool open = false, fromPause = false, almanac = false, waitRelease = false;
     int sel = 0, page = 0, cat = 0;
     int screen = 0;    // 0 list, 1 almanac, 2 statistics, 3 trophies, 4 almanac detail
@@ -1762,7 +1785,7 @@ static int makeCardImage(int w, int h, bool lit) {
     }
     return gfx::makeImage(w, h, px.data());
 }
-static const int VB_W = 266, VB_H = 54, CARD_W = 180, CARD_H = 150;
+static const int VB_W = 266, VB_H = 54, VB_GAP = 62, CARD_W = 180, CARD_H = 150;
 static void vitaImages() {
     if (vo.btn >= 0) return;
     vo.btn = makeButtonImage(VB_W, VB_H, false); vo.btnSel = makeButtonImage(VB_W, VB_H, true);
@@ -1919,6 +1942,7 @@ static int counterVal(Run* rh, const char* name) {
     return 0;
 }
 // called every logic step in FNaF World
+static int gSlot = 1;   // save slot in use
 static void statsTrack(Run* rh) {
     vitaDataLoad();
     static int lastArea = -1; static bool wasBattle = false, won = false; static int tokMax = 0;
@@ -1927,6 +1951,7 @@ static void statsTrack(Run* rh) {
     uint64_t now = SDL_GetTicks64();
     if (rh->frameIndex > 2 && now - lastSec >= 1000) { stats["seconds"] += (now - lastSec) / 1000; lastSec += (now - lastSec) / 1000 * 1000; }
     else if (rh->frameIndex <= 2) lastSec = now;
+    if (rh->loopCount % 60 == 10) if (int k = counterVal(rh, "file slot")) gSlot = k;
     bool battle = counterVal(rh, "battle") > 0;
     if (!battle) { Obj* a = findObj(rh, "Area name", false); if (a && a->img >= 0) lastArea = a->img; }
     if (battle && !wasBattle) { stats["battles"]++; won = false; tokMax = 0; foes.clear(); }
@@ -1958,18 +1983,41 @@ static void drawToast(Run* rh) {
 }
 static std::string fmtTime(long long s) { char b[32]; snprintf(b, sizeof b, "%lld:%02lld:%02lld", s / 3600, s / 60 % 60, s % 60); return b; }
 
-static std::vector<std::pair<std::string, int*>> voItems() {
-    return {{"PC ANIMATIONS", &plat::optPcAnim}, {"AUTO BATTLE", &plat::optAuto}, {"FAST BATTLES", &plat::optFast}, {"ENEMY HP BARS", &plat::optHpBar}, {"FRAME SKIP", &plat::optSkip},
-            {"LOADING ICON", &plat::optLoadIcon}, {"PORT CREDIT", &plat::optCredit}, {"FAZPEDIA", nullptr}, {"STATISTICS", nullptr}, {"TROPHIES", nullptr}, {"BACK", nullptr}};
+struct VoItem { std::string name; int* v = nullptr; const char* on = "ON"; const char* off = "OFF"; };
+bool havePcText(); bool havePcScenes();
+static std::vector<VoItem> voItems(bool pc) {
+    using namespace plat;
+    if (!pc) return {{"AUTO BATTLE", &optAuto}, {"FAST BATTLES", &optFast}, {"ENEMY HP BARS", &optHpBar}, {"FRAME SKIP", &optSkip},
+            {"LOADING ICON", &optLoadIcon}, {"PORT CREDIT", &optCredit}, {"FAZPEDIA"}, {"STATISTICS"}, {"TROPHIES"}, {"BACK"}};
+    std::vector<VoItem> v;   // everything taken from the PC version; what the data does not have is left out
+    if (havePcScenes()) { v.push_back({"PC INTRO", &optPcIntro}); v.push_back({"PC ENDING SCENE", &optPcEnd}); }
+    if (havePcAnims()) v.push_back({"PC ANIMATIONS", &optPcAnim});
+    v.push_back({"PC EFFECTS", &optPcFx});
+    if (havePcText()) v.push_back({"PC DIALOGUE", &optPcText});
+    if (snd::havePcMusic()) v.push_back({"PC MUSIC", &optPcMus});
+    v.push_back({"PC PLATFORMS", &optPcPlat});
+    v.push_back({"JOYSTICK", &optHideStick, "OFF (PC)", "ON"});
+    v.push_back({"SHOW FPS", &optFps});
+    v.push_back({"BACK"});
+    return v;
+}
+static std::string voLabel(const VoItem& it) {
+    if (!it.v) return it.name;
+    if (it.v == &plat::optPcIntro) return it.name + (*it.v == 0 ? ":  OFF" : *it.v == 1 ? ":  FIRST START" : ":  ALWAYS");
+    return it.name + ":  " + (*it.v ? it.on : it.off);
 }
 static const int VL_H = 38;   // list buttons
 static int voY(Run* rh, int k) { return 68 + k * 38; }   // centre of item k (800x480 game pixels)
 
-static void vitaOptionsOpen(Run* rh, bool fromPause) {
-    vitaImages(); almanacLoad(rh->app);
+static void vitaOptionsOpen(Run* rh, bool fromPause, bool pc) {
+    vo.pc = pc;
+    vitaImages(); if (!pc) almanacLoad(rh->app);
     vo.open = true; vo.fromPause = fromPause; vo.almanac = false; vo.screen = 0; vo.sel = 0; vo.waitRelease = true; vitaDataLoad();
     if (!fromPause) snd::pauseDevice(true);
 }
+#ifdef VITA_OPTIONS_LOCKED
+static void voLockedToast() { toastText = "VITA OPTIONS - COMING IN V2.0"; toastUntil = SDL_GetTicks64() + 2500; }
+#endif
 static void vitaOptionsClose() {
     vo.open = false; vo.almanac = false;
     if (!vo.fromPause) { snd::pauseDevice(false); pz.waitRelease = true; }
@@ -1985,29 +2033,24 @@ static bool voTitleButton(Run* rh, float& x, float& y) {
     return true;
 }
 // returns true while the Vita Options (or the Almanac) is open: the game is frozen
+static void pcLayout(Run* rh);
 static bool vitaMenu(Run* rh) {
     using namespace plat;
     if (!gWorld) return false;
-#ifdef VITA_OPTIONS_LOCKED
-    // release v1.x: Vita Options are shown but locked (they arrive in v2.0)
-    {
-        auto prl = [&](bool PadState::*b) { return pad_.*b && !(prevPad.*b); };
-        if (vo.open) { vo.open = false; if (!vo.fromPause) snd::pauseDevice(false); }
-        float bx, by;
-        if (!pz.on && voTitleButton(rh, bx, by)) {
-            bool hit = prl(&PadState::triangle) || (mouseClicked() && fabsf(mouseX() - bx) < VB_W / 2 && fabsf(mouseY() - by) < VB_H / 2);
-            if (hit) { toastText = "VITA OPTIONS - COMING IN V2.0"; toastUntil = SDL_GetTicks64() + 2500; return true; }
-        }
-        return false;
-    }
-#endif
     auto pr = [&](bool PadState::*b) { return pad_.*b && !(prevPad.*b); };
     if (!vo.open) {
         float bx, by;
         if (pz.on || !voTitleButton(rh, bx, by)) return false;
-        bool hit = pr(&PadState::triangle);
-        if (mouseClicked() && fabsf(mouseX() - bx) < VB_W / 2 && fabsf(mouseY() - by) < VB_H / 2) hit = true;
-        if (hit) { vitaOptionsOpen(rh, false); return true; }
+        auto hit = [&](float y) { return mouseClicked() && fabsf(mouseX() - bx) < VB_W / 2 && fabsf(mouseY() - y) < VB_H / 2; };
+        if (pr(&PadState::square) || hit(by)) { vitaOptionsOpen(rh, false, true); return true; }
+        if (pr(&PadState::triangle) || hit(by + VB_GAP)) {
+#ifdef VITA_OPTIONS_LOCKED
+            voLockedToast();   // release v1.x: Vita Options are shown but locked (they arrive in v2.0)
+#else
+            vitaOptionsOpen(rh, false, false);
+#endif
+            return true;
+        }
         return false;
     }
     if (vo.waitRelease) { if (anyPadHeld(pad_) || mouseDown()) return true; vo.waitRelease = false; }
@@ -2049,7 +2092,7 @@ static bool vitaMenu(Run* rh) {
         }
         return true;
     }
-    auto items = voItems(); int n = (int)items.size();
+    auto items = voItems(vo.pc); int n = (int)items.size();
     if (pr(&PadState::up)) vo.sel = (vo.sel + n - 1) % n;
     if (pr(&PadState::down)) vo.sel = (vo.sel + 1) % n;
     int pick = -1;
@@ -2057,14 +2100,16 @@ static bool vitaMenu(Run* rh) {
     if (pr(&PadState::cross)) pick = vo.sel;
     if (pr(&PadState::circle)) pick = n - 1;
     if (pick >= 0) {
-        const std::string& it = items[pick].first;
+        const std::string& it = items[pick].name;
         if (pick == n - 1) vitaOptionsClose();
         else if (it == "FAZPEDIA") { vo.screen = 1; vo.page = 0; vo.cat = 0; vo.cur = 0; }
         else if (it == "STATISTICS") { vo.screen = 2; vo.page = 0; }
         else if (it == "TROPHIES") { vo.screen = 3; vo.page = 0; trophyCheck(); }
-        else if (int* v = items[pick].second) {
-            *v ^= 1; saveBindings();
+        else if (int* v = items[pick].v) {
+            *v = v == &optPcIntro ? (*v + 1) % 3 : !*v; saveBindings();
             if (v == &optPcAnim) switchPcAnims(rh);
+            if (v == &optHideStick) pcLayout(rh);
+            if (v == &optPcMus) snd::switchPcMusic();
         }
     }
     return true;
@@ -2101,11 +2146,14 @@ static void drawVitaUI(Run* rh) {
         if (!pz.on && voTitleButton(rh, bx, by)) {
             vitaImages();
             gfx::image(vo.btn, bx - VB_W / 2, by - VB_H / 2, 1, 1, 0, 255, 0xFFFFFF, false);
-            #ifdef VITA_OPTIONS_LOCKED
+            outlinedText(uiFont(26, true), "PC OPTIONS", (int)bx - VB_W / 2, (int)by - VB_H / 2, VB_W, VB_H, 0xFFFFFF, 1 | 4);
+            by += VB_GAP;
+#ifdef VITA_OPTIONS_LOCKED
             gfx::image(vo.btn, bx - VB_W / 2, by - VB_H / 2, 1, 1, 0, 255, 0x808080, false);
-            outlinedText(uiFont(19, true), "VITA OPTIONS (V2.0)", (int)bx - VB_W / 2, (int)by - VB_H / 2, VB_W, VB_H, 0xB0B0B0, 1 | 4);
+            outlinedText(uiFont(19, true), VO_LABEL, (int)bx - VB_W / 2, (int)by - VB_H / 2, VB_W, VB_H, 0xB0B0B0, 1 | 4);
 #else
-            outlinedText(uiFont(26, true), "VITA OPTIONS", (int)bx - VB_W / 2, (int)by - VB_H / 2, VB_W, VB_H, 0xFFFFFF, 1 | 4);
+            gfx::image(vo.btn, bx - VB_W / 2, by - VB_H / 2, 1, 1, 0, 255, 0xFFFFFF, false);
+            outlinedText(uiFont(26, true), VO_LABEL, (int)bx - VB_W / 2, (int)by - VB_H / 2, VB_W, VB_H, 0xFFFFFF, 1 | 4);
 #endif
         }
         return;
@@ -2201,13 +2249,12 @@ static void drawVitaUI(Run* rh) {
         gfx::text(uiFont(14, false), "◀▶ page   ○ back", 0, H - 22, W, 20, 0x9A9A9A, 1 | 4, 255);
         return;
     }
-    outlinedText(uiFont(28, true), "VITA OPTIONS", 0, 10, W, 40, 0xFFFFFF, 1 | 4);
-    auto items = voItems();
+    outlinedText(uiFont(28, true), vo.pc ? "PC OPTIONS" : "VITA OPTIONS", 0, 10, W, 40, 0xFFFFFF, 1 | 4);
+    auto items = voItems(vo.pc);
     for (int k = 0; k < (int)items.size(); k++) {
         int y = voY(rh, k);
         gfx::image(k == vo.sel ? vo.lbtnSel : vo.lbtn, W / 2 - VB_W / 2, y - 17, 1, 34.f / 38.f, 0, 255, 0xFFFFFF, false);
-        std::string label = items[k].first;
-        if (items[k].second) label += *items[k].second ? ":  ON" : ":  OFF";
+        std::string label = voLabel(items[k]);
         outlinedText(uiFont(18, true), label, W / 2 - VB_W / 2, y - 17, VB_W, 34, 0xFFFFFF, 1 | 4);
     }
     gfx::text(uiFont(14, false), "✕ change   ○ back", 0, H - 18, W, 18, 0x9A9A9A, 1 | 4, 255);
@@ -2242,14 +2289,11 @@ static bool pauseMenu(Run* rh) {
     if (pick == 0) pauseClose();
     else if (pick > 0 && items[pick].rfind("SHOW FPS", 0) == 0) { optFps ^= 1; saveBindings(); }
     else if (pick == n - 1) { pauseClose(); rh->nextFrame = gWorld ? 2 : 1; }   // back to the title screen (progress is kept, like quitting the app)
+    else if (pick > 0 && items[pick] == "PC OPTIONS") vitaOptionsOpen(rh, true, true);
 #ifdef VITA_OPTIONS_LOCKED
-    else if (pick > 0 && items[pick].rfind("PC ANIMS", 0) == 0) {   // switch the pictures, restart each object's current animation cleanly
-        optPcAnim ^= 1; switchPcAnims(rh); saveBindings();
-    }
-    else if (pick > 0 && items[pick].rfind("PC EFFECTS", 0) == 0) { optPcFx ^= 1; saveBindings(); }
-    else if (pick > 0 && items[pick].rfind("JOYSTICK", 0) == 0) { optHideStick ^= 1; saveBindings(); pcLayout(rh); }
+    else if (pick > 0 && items[pick] == VO_PAUSE) voLockedToast();
 #else
-    else if (pick > 0 && items[pick] == "VITA OPTIONS") vitaOptionsOpen(rh, true);   // FNaF World: Vita Options over the pause menu
+    else if (pick > 0 && items[pick] == VO_PAUSE) vitaOptionsOpen(rh, true, false);   // over the pause menu
 #endif
     return true;
 }
@@ -2263,6 +2307,7 @@ static void drawPause(Run* rh) {
     for (int k = 0; k < n; k++) {
         int y = pzY(rh, k, n);
         pxText(items[k], cx, y);
+        if (items[k] == "VITA OPTIONS  LOCKED") gfx::rect(cx - pxWidth(items[k]) / 2 - 4, y - 18, pxWidth(items[k]) + 8, 36, 0x000000, 150);   // locked
         if (k == pz.sel) gfx::rect(cx - pxWidth(items[k]) / 2 - 38, y - 8, 16, 16, 0xFFFFFF, 255);
     }
     gfx::text(uiFont(24, false), "✕ select    ○ / START resume", 0, (int)(640 * sy), rh->app->w, 50, 0x9A9A9A, 1 | 4, 255);
@@ -2571,7 +2616,9 @@ static void loadPcText() {
         for (int k = u16(); k > 0 && p < m.size(); k--) { size_t l = u16(); l = std::min(l, m.size() - std::min(p, m.size())); v.emplace_back((const char*)m.data() + p, l); p += l; }
     }
 }
+bool havePcText() { return !gPcText.empty(); }
 void applyPcText(int frame, std::vector<Group>& G) {
+    if (!plat::optPcText) return;
     auto it = gPcText.find(frame); if (it == gPcText.end()) return;
     std::vector<std::string*> t;
     for (auto& g : G) for (auto& a : g.a) if (a.code == (88 << 16 | 3) && !a.p.empty() && !a.p[0].exp.toks.empty()) {
@@ -2581,6 +2628,134 @@ void applyPcText(int frame, std::vector<Group>& G) {
     bool ok = t.size() == it->second.size();
     if (ok) for (size_t i = 0; i < t.size(); i++) *t[i] = it->second[i];
     LOG("pctext.map: frame %d, %d texts %s\n", frame, (int)t.size(), ok ? "replaced" : "do not match");
+}
+
+// ------------------------------------------------------------ the two scenes only the PC version has
+// The intro (played before the title screen) and the scene after Chica's Magic Rainbow. The Android data has neither, so
+// the port plays them itself, with the pictures, texts and sounds the data tool takes from the player's PC .exe (pcscene.map).
+int iniGetInt(const std::string&, const std::string&, const std::string&);
+void iniPutInt(const std::string&, const std::string&, const std::string&, int);
+static struct PcScenes {
+    std::map<std::string, std::vector<int>> pics; std::vector<std::string> text;
+    int kind = 0, next = 0;          // 1 intro, 2 ending; the frame that follows
+    int tick = 0, stage = 0, hint = 0; int64_t acc = 0;
+    int count = 0, side = 0, box = -1;                                          // intro
+    int cool = 0, part = 0, t2 = 0, idle = 0, dark = 0, eyes = -1, body = 0, partTick = 0; bool said1 = false, said2 = false;   // ending; dark: 0 off, 1 flickers, 2 on
+    std::string line, shown;
+} pcs;
+bool havePcScenes() { return !pcs.pics.empty(); }
+static void loadPcScenes() {
+    std::vector<uint8_t> m = readFile(data_path("pcscene.map"));
+    if (m.size() < 8 || memcmp(m.data(), "FWPS", 4)) return;
+    size_t p = 8; int n = m[6] | (m[7] << 8);
+    auto u8 = [&]() { return p < m.size() ? m[p++] : 0; };
+    auto u16 = [&]() { int v = u8(); return v | (u8() << 8); };
+    auto str = [&](size_t len) { len = std::min(len, m.size() - p); std::string s((const char*)m.data() + p, len); p += len; return s; };
+    for (int i = 0; i < n && p < m.size(); i++) {
+        std::string name = str(u8()); int kind = u8(), cnt = u16();
+        for (int k = 0; k < cnt; k++) { if (kind == 0) { int lo = u16(); pcs.pics[name].push_back(lo | (u16() << 16)); } else pcs.text.push_back(str(u16())); }
+    }
+    for (const char* need : {"intro.line1", "intro.line2", "intro.line3", "intro.line4", "intro.line5", "intro.box", "intro.dot", "ending.top", "ending.bottom",
+                             "ending.side", "ending.work", "ending.look", "ending.down", "ending.dark", "ending.white", "ending.eyes"})
+        if (pcs.pics[need].empty() || pcs.text.empty()) { pcs.pics.clear(); break; }
+    LOG("pcscene.map: %d pictures lists, %d lines\n", (int)pcs.pics.size(), (int)pcs.text.size());
+}
+static void pcSceneRead(const char* prefix) {
+    for (auto& kv : pcs.pics) if (kv.first.rfind(prefix, 0) == 0) gfx::want(kv.second.data(), (int)kv.second.size(), false);
+}
+// called between two frames: true when a scene comes first
+static bool pcSceneBegin(int from, int next) {
+    if (!gWorld) return false;
+    static bool booted = false;
+    int kind = 0;
+    if (next == 2 && !booted) {
+        booted = true;
+        if (from < 2 && havePcScenes() && (plat::optPcIntro == 2 || (plat::optPcIntro == 1 && !iniGetInt("info", "info", "first")))) kind = 1;
+    }
+    if (next == 44 && from == 42) {   // Chica's Magic Rainbow is beaten. The PC version records it in this scene, the Android version never does
+        std::string slot = "fnafw" + std::to_string(gSlot);
+        iniPutInt(slot, "fnafw", "beatgame7", 1); iniPutInt(slot, "fnafw", "resetpos", 1); iniPutInt("info", "info", "beatgame7", 1);
+        if (havePcScenes() && plat::optPcEnd) kind = 2;
+    }
+    if (!kind) return false;
+    auto pics = pcs.pics; auto text = pcs.text;
+    pcs = PcScenes(); pcs.pics = pics; pcs.text = text; pcs.kind = kind; pcs.next = next;
+    snd::stopAll();
+    if (kind == 1) { iniPutInt("info", "info", "first", 1); pcSceneRead("intro."); snd::play(150, 1, 0, 100); }
+    else pcSceneRead("ending.");
+    LOG("PC scene %d\n", kind);
+    return true;
+}
+static bool pcIntroStep() {   // one 60 Hz step; false = over. Numbers are the PC version's
+    auto& s = pcs;
+    s.tick++;
+    if (s.tick == 120) { s.stage = 1; s.box = 0; }
+    if (s.stage > 0 && ++s.count > 500) { s.count = 0; s.stage++; s.box = 0; if (s.stage > 5) return false; }
+    if (s.box >= 0) s.box++;
+    if (s.tick % 200 == 0) s.side ^= 1;
+    return true;
+}
+static bool pcEndingStep() {
+    auto& s = pcs;
+    s.tick++;
+    if (s.shown.size() < s.line.size()) { if (s.tick % 4 == 0) { s.shown = s.line.substr(0, s.shown.size() + 1); s.cool = 0; } }
+    else if (s.stage <= (int)s.text.size() && ++s.cool == 200) {
+        s.shown.clear(); s.line.clear();
+        if (s.stage < (int)s.text.size()) s.line = s.text[s.stage];
+        s.stage++;
+        if (s.line.empty()) { s.part = 1; s.stage = (int)s.text.size() + 1; }   // the last one is empty: he is done talking
+    }
+    if (s.tick % 300 == 0) s.idle = rand() % 2;
+    if (s.part == 1) {
+        s.t2++;
+        if (s.t2 == 100) s.dark = 1;
+        if (s.t2 == 150) s.dark = 2;
+        if (s.t2 == 300) { snd::play(286, 8, 1, 100); s.eyes = 0; }
+        if (s.eyes >= 0) s.eyes++;
+        if (s.t2 > 500 && !s.said1 && !snd::soundPlaying(286)) { s.said1 = true; s.eyes = -1; snd::play(288, 8, 1, 100); }
+        if (s.t2 > 1000 && s.said1 && !s.said2 && !snd::soundPlaying(288)) { s.said2 = true; s.part = 2; s.dark = 1; }
+    } else if (s.part == 2) {
+        s.partTick++; s.body++;
+        if (s.partTick == 30) s.dark = 0;
+        if (s.partTick >= 600) return false;
+    }
+    return true;
+}
+static void pcSceneDraw(App* app) {
+    auto& s = pcs;
+    auto pic = [&](const char* n, int f) -> int { auto& v = s.pics[n]; return v[std::max(0, std::min(f, (int)v.size() - 1))]; };
+    auto put = [&](int img, int x, int y) { gfx::image(img, (float)x, (float)y, 1, 1, 0, 255, 0xFFFFFF, false); };
+    if (s.kind == 1) {
+        gfx::begin(0);
+        if (s.stage > 0) {
+            static const char* L[5] = {"intro.line1", "intro.line2", "intro.line3", "intro.line4", "intro.line5"};
+            put(pic(L[std::min(s.stage, 5) - 1], 0), 169, 119);
+            int f = s.box / 10; if (s.box >= 0 && f < (int)s.pics["intro.box"].size()) put(pic("intro.box", f), 59, 25);   // a black box that fades away in blocks
+        }
+        int dx = s.side ? 5 : 0; put(pic("intro.dot", 0), 374 + dx, 307); put(pic("intro.dot", 0), 408 + dx, 307);
+    } else {
+        gfx::begin(0xC0C0C0);
+        put(pic("ending.top", 0), -2, -5); put(pic("ending.bottom", 0), -2, 449); put(pic("ending.bottom", 0), 517, 450);
+        put(pic("ending.side", 0), -2, 27); put(pic("ending.side", 0), 775, 14);
+        gfx::text(24, s.shown, 35, 35, 727, 151, 0xFFFFFF, 0, 255);
+        put(s.part == 2 ? pic("ending.down", s.body / 50) : s.idle ? pic("ending.look", 0) : pic("ending.work", (s.tick / 20) % (int)s.pics["ending.work"].size()), 277, 95);
+        if (s.dark == 2 || (s.dark == 1 && (s.tick / 3) % 2 == 0)) put(pic("ending.dark", 0), 0, 0);
+        put(pic("ending.white", (s.tick / 20) % (int)s.pics["ending.white"].size()), 408, 388);
+        if (s.eyes >= 0) { int f = pic("ending.eyes", s.eyes / 2); put(f, 580, 73); put(f, 624, 73); }
+    }
+    if (s.hint > 0) gfx::text(uiFont(14, false), "START  skip", app->w - 130, app->h - 26, 120, 20, 0x808080, 2 | 4, 255);
+}
+// one pass of the main loop while a scene plays; true when it is over
+static bool pcSceneRun(App* app, int64_t dt) {
+    using namespace plat;
+    if (pcs.tick == 0) pcs.hint = 240;
+    if (anyPadHeld(pad_) || mouseClicked()) pcs.hint = 180;
+    bool over = pad_.start && !prevPad.start;
+    pcs.acc += dt * 60;
+    for (int k = 0; k < 6 && pcs.acc >= 1000 && !over; k++) { pcs.acc -= 1000; if (pcs.hint > 0) pcs.hint--; over = !(pcs.kind == 1 ? pcIntroStep() : pcEndingStep()); }
+    pcSceneDraw(app); drawFps(); gfx::end();
+    if (over) { pcs.kind = 0; snd::stopAll(); }
+    return over;
 }
 static int applyPcAnims(App* app) {
     std::vector<uint8_t> m = readFile(data_path("pcanim.map"));
@@ -2670,7 +2845,7 @@ int main(int argc, char** argv) {
     if (!gfx::init(app->w, app->h, 960, 544)) return 1;
     plat::AW = app->w; plat::AH = app->h;
     gfx::setFonts(&app->fonts);
-    if (gWorld) { loadPcText(); applyPcAnims(app); setPcAnims(plat::optPcAnim); }
+    if (gWorld) { loadPcText(); loadPcScenes(); applyPcAnims(app); setPcAnims(plat::optPcAnim); }
     if (const char* dc = ENVC("FNAF_DUMPCTR")) for (auto& kv : app->ois) if (kv.second->name == dc) { OIDef* d = kv.second; LOG("ctr %s type=%d dtype=%d flags=%x frames:", dc, d->type, d->dtype, d->dflags); for (int h : d->cframes) LOG(" %d", h); LOG("\n"); }
     bool headless = ENVC("FNAF_HEADLESS") != nullptr;
     if (!headless || ENVC("FNAF_AUDIO")) snd::init(); else snd::initSilent();
@@ -2696,6 +2871,15 @@ int main(int argc, char** argv) {
         bool shot = false; std::string shotName;
         if (scr) { plat::prevPad = plat::pad_; plat::scriptStep(simTime, shot, shotName); if (plat::scriptGoto >= 0) { rh->nextFrame = plat::scriptGoto; plat::scriptGoto = -1; }
             if (!plat::scriptCset.empty()) { rh->setCounters(plat::scriptCset); plat::scriptCset.clear(); } }
+        if (pcs.kind) {   // a scene of the PC version plays between two frames of the game
+            if (headless && !ENVC("FNAF_AUDIO")) snd::advance((int)dt);
+            gfx::pump(12u << 20); gfx::streamPump(2u << 20);
+            bool over = pcSceneRun(app, dt);
+            if (shot && shotName != "DUMP") gfx::screenshot(shotName.c_str());
+            if (maxMs >= 0 && simTime >= maxMs) break;
+            if (over) { plat::blockInput(); gfx::streamClear(); LOG("-> frame %d\n", pcs.next); rh->startFrame(pcs.next); pcLayout(rh); }
+            continue;
+        }
         if (vitaMenu(rh) || pauseMenu(rh)) {   // paused: draw the frozen game and the menu, nothing steps
             plat::blockInput();
             if (rh->nextFrame < 0) {
@@ -2740,6 +2924,7 @@ int main(int argc, char** argv) {
             if (nf >= (int)app->frameOffsets.size()) break;
             LOG("-> frame %d\n", nf);
             if (gWorld) gfx::streamClear();
+            if (pcSceneBegin(rh->frameIndex, nf)) continue;
             rh->startFrame(nf);
             pcLayout(rh);
         }

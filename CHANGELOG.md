@@ -2,11 +2,16 @@
 
 ## v1.0.2
 
-- Switching PC animations on or off in the pause menu takes effect at once, in battles and on the map (characters no longer freeze)
+- **PC OPTIONS** (NEW GAME / CONTINUE screen and pause menu): a switch for everything taken from the PC version - intro, ending scene, animations, effects, dialogue, music, platforms, map layout - and SHOW FPS
+- PC intro before the title screen (off / first start / always; START skips it)
+- PC ending scene after Chica's Magic Rainbow
+- Beating Chica's Magic Rainbow now counts for the fourth trophy on the save slot, as on the PC
+- Update 2 voices and sounds are heard (Chica's Magic Rainbow, Souldozer, foxy.exe and more); the port did not load them before
+- Switching PC animations on or off takes effect at once, in battles and on the map (characters no longer freeze)
 - Smoother battles, most of all the first one: pictures are read in the background, and the party's animations are ready before the battle starts
 - Jumpscare shows its swirl over every enemy; other effects also appear on everyone they hit
 - Foxy Fighters: the game no longer gets stuck before Souldozer with only pink enemies appearing (issue #2)
-- PC EFFECTS (pause menu, on by default): the PC version's screen effects - the tilted map, the warped glitched world, the tunnels, foxy.exe and Freddy in Space
+- PC EFFECTS (on by default): the PC version's screen effects - the tilted map, the warped glitched world, the tunnels, foxy.exe and Freddy in Space
 - Data tool with the PC .exe: the PC version's dialogue for 8-bit Fredbear and the endings
 - JOYSTICK OFF also puts PARTY / CHIPS / BYTES / SAVE in the bottom-left corner, as on the PC
 - Freddy in Space: Square fires (tap or hold), Down crouches
@@ -50,4 +55,3 @@ First release.
 - Vita Options: auto battle, fast battles, enemy HP bars, frame skip, loading icon, port credit
 - Fazpedia: enemies, bosses and challengers with moves, HP and where you met them
 - Statistics and 12 trophies
-- PC-only scenes

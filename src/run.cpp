@@ -412,7 +412,7 @@ void Run::startFrame(int index) {
         if (lo.parentType != 0) continue;
         createObject(lo.oiHandle, lo.x, lo.y, lo.layer, lo.handle);
     }
-    if (gWorld && index == 41) {   // Rainbow Adventure: four platforms that only the PC version has
+    if (gWorld && index == 41 && plat::optPcPlat) {   // Rainbow Adventure: four platforms that only the PC version has
         static const int at[][2] = {{2023, 246}, {2423, 246}, {2523, 446}, {5473, 396}};
         for (Obj* o : std::vector<Obj*>(objects.begin(), objects.end())) if (o->type == 2 && o->def->name == "Active 2" && o->x == 1123) {
             for (auto& p : at) createObject(o->oi, p[0], p[1], o->layer, -1);

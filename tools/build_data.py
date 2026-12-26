@@ -10,11 +10,13 @@ Writes <out>/game/ with:
     snd/sNNNN.ogg all sounds as Ogg Vorbis
     pcanim.map    with --pc: the PC version's extra animation frames (pictures go into images.pak)
     pctext.map    with --pc: the PC version's dialogue (8-bit Fredbear, endings)
+    pcscene.map   with --pc: the PC version's intro and its last ending
+    snd/pNNNN.ogg with --pc: full-length music and the sounds of those scenes
 
 With --vpk, also writes <out>/FNaFWorld_Vita_full.vpk: the given VPK with the data inside
 (installed to app0:data/). Keep that file for yourself: it contains the game's files.
 """
-import argparse, io, json, os, struct, subprocess, sys, tempfile, zipfile
+import argparse, glob, io, json, os, struct, subprocess, sys, tempfile, zipfile
 from multiprocessing import Pool
 
 import numpy as np
@@ -154,9 +156,14 @@ def build_pak(d, img_pos, kyso, out, extra=()):
     return len(entries), off
 
 
+# the PC-only scenes: noise of the intro, the two voice lines of the last ending
+SCENE_SOUNDS = (150, 286, 288)
+
+
 def pc_music(exe_path, snd_dir):
     """The Android data cuts much of the music down to a few seconds (the shop theme is under 5 s): use the PC
-    version's full tracks. Android sound s0125 is PC sound 126."""
+    version's full tracks. Android sound s0125 is PC sound 126. They are saved as pNNNN.ogg next to the Android sNNNN.ogg
+    (PC OPTIONS > PC MUSIC picks one), together with the sounds of the PC-only scenes, which the Android data lacks."""
     import io
     import pcanim
     import soundfile as sf
@@ -167,25 +174,28 @@ def pc_music(exe_path, snd_dir):
 
     n = 0
     for h, data in pcanim.Exe(exe_path).sounds().items():
-        dst = os.path.join(snd_dir, 's%04d.ogg' % (h - 1))
+        old_file = os.path.join(snd_dir, 's%04d.ogg' % (h - 1))
+        dst = os.path.join(snd_dir, 'p%04d.ogg' % (h - 1))
+        scene = h - 1 in SCENE_SOUNDS
         ext = {b'RIFF': '.wav', b'OggS': '.ogg'}.get(data[:4])
         if data[:3] == b'ID3' or (len(data) > 1 and data[0] == 0xFF and data[1] & 0xE0 == 0xE0):
             ext = '.mp3'
-        if ext is None or not os.path.exists(dst):
+        if ext is None or not (scene or os.path.exists(old_file)):
             continue
-        try:
-            old, new = seconds(dst), seconds(io.BytesIO(data))
-        except Exception:
-            continue
-        # long tracks only: short effects stay as they are in the Android version
-        if new < 40 or old < 2.5 or new < old * 1.15:
-            continue
+        if not scene:
+            try:
+                old, new = seconds(old_file), seconds(io.BytesIO(data))
+            except Exception:
+                continue
+            # long tracks only: short effects stay as they are in the Android version
+            if new < 40 or old < 2.5 or new < old * 1.15:
+                continue
         with tempfile.TemporaryDirectory() as tmp:
             src = os.path.join(tmp, 'pc' + ext)
             with open(src, 'wb') as f:
                 f.write(data)
             to_ogg(src, dst)
-        n += 1
+        n += not scene
     return n
 
 
@@ -225,7 +235,54 @@ def pc_anims(exe_path, first):
             for k, mn, mx, rep, repf, fr in dirs:
                 body += struct.pack('<BBBhhH', k, mn, mx, rep, repf, len(fr)) + struct.pack('<%dI' % len(fr), *fr)
     print('  %d objects, %d pictures%s' % (len(objs), len(extra), ', %d animations skipped' % skipped if skipped else ''))
-    return extra, b'FWPM' + struct.pack('<HH', 1, len(objs)) + bytes(body)
+    return extra, b'FWPM' + struct.pack('<HH', 1, len(objs)) + bytes(body), pc_scenes(exe, image)
+
+
+# the two scenes the Android version does not have: PC frame -> {name in pcscene.map: (object, animation)}
+SCENES = {
+    'intro': {'line1': ('Active', 0), 'line2': ('Active', 12), 'line3': ('Active', 13), 'line4': ('Active', 14),
+              'line5': ('Active', 15), 'box': ('black box', 0), 'dot': ('Active 2', 0)},
+    'ending': {'top': ('Backdrop', None), 'bottom': ('Backdrop 3', None), 'side': ('Backdrop 2', None),
+               'work': ('Active', 0), 'look': ('Active', 12), 'down': ('Active', 13), 'dark': ('Active 2', 0),
+               'white': ('white', 0), 'eyes': ('Active 3', 0)},
+}
+
+
+def pc_scenes(exe, image):
+    """pcscene.map: "FWPS", u16 version 1, u16 entries; per entry: u8 length + name, u8 kind;
+    kind 0: u16 pictures, u32 handles; kind 1: u16 texts, each u16 length + UTF-8."""
+    import pcanim
+    used = exe.frame_objects(set(SCENES))
+    body, n = bytearray(), 0
+
+    def entry(name, kind):
+        nonlocal n
+        n += 1
+        b = name.encode()
+        body.extend(struct.pack('<B', len(b)) + b + struct.pack('<B', kind))
+
+    for scene, want in SCENES.items():
+        placed = {name: props for name, typ, props in used.get(scene, [])}
+        for key, (obj, an) in want.items():
+            props = placed.get(obj)
+            if props is None:
+                sys.exit('This .exe has no "%s" in its "%s" scene.' % (obj, scene))
+            if an is None:
+                frames = [struct.unpack_from('<H', props, 16)[0]]
+            else:
+                frames = [d[5] for a, d in ((a, d[0]) for a, d in pcanim.read_anims(props) if d) if a == an][0]
+            entry(scene + '.' + key, 0)
+            body.extend(struct.pack('<H', len(frames)) + struct.pack('<%dI' % len(frames), *[image(h) for h in frames]))
+    lines = pcanim.dialogue(exe.frame_events({'ending'})['ending'])
+    while lines and not lines[0]:   # the first ones only clear the text
+        lines.pop(0)
+    entry('ending.text', 1)
+    body.extend(struct.pack('<H', len(lines)))
+    for t in lines:
+        b = t.encode('utf-8')
+        body.extend(struct.pack('<H', len(b)) + b)
+    print('  2 scenes the Android version does not have')
+    return b'FWPS' + struct.pack('<HH', 1, n) + bytes(body)
 
 
 # 8-bit Fredbear's and the endings' dialogue: Android frame number (from 0) -> name of the PC frame
@@ -280,15 +337,18 @@ def main():
     extra = []
     pcmap = os.path.join(game, 'pcanim.map')
     pctext = os.path.join(game, 'pctext.map')
-    for old in (pcmap, pctext):
+    pcscene = os.path.join(game, 'pcscene.map')
+    for old in [pcmap, pctext, pcscene] + glob.glob(os.path.join(game, 'snd', 'p*.ogg')):
         if os.path.exists(old):
             os.remove(old)
     if args.pc:
-        extra, blob = pc_anims(args.pc, struct.unpack_from('<H', d, img_pos)[0])
+        extra, blob, scenes = pc_anims(args.pc, struct.unpack_from('<H', d, img_pos)[0])
         with open(pcmap, 'wb') as f:
             f.write(blob)
         with open(pctext, 'wb') as f:
             f.write(pc_texts(args.pc))
+        with open(pcscene, 'wb') as f:
+            f.write(scenes)
     n, size = build_pak(d, img_pos, kyso, os.path.join(game, 'images.pak'), extra)
     print('  %d images, %.0f MB' % (n, size / 1e6))
 

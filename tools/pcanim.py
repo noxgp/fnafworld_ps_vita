@@ -105,6 +105,42 @@ class Exe:
                     if struct.unpack_from("<h", hdr, 2)[0] == 2: out.append((name, self.body(o[0x4446][0], o[0x4446][1], 0x4446)))
         return out
 
+    def frame_objects(self, wanted):
+        """{frame name: [(object name, type, properties)]} of the objects of the PC frames whose name is in wanted."""
+        d = self.d; objs, out = {}, {}
+        for cid, fl, off, sz in self.chunks():
+            if cid == 0x2229:
+                p = off; n = struct.unpack_from("<i", d, p)[0]; p += 4
+                for _ in range(n):
+                    o = {}
+                    while True:
+                        c, f, s = struct.unpack_from("<HHI", d, p); p += 8
+                        if c == 0x7F7F: break
+                        o[c] = (f, d[p:p + s]); p += s
+                    if 0x4444 not in o: continue
+                    h, typ = struct.unpack_from("<Hh", self.body(o[0x4444][0], o[0x4444][1], 0x4444), 0)
+                    objs[h] = (typ, o)
+            if cid != 0x3333: continue
+            p, end, r = off, off + sz, {}
+            while p + 8 <= end:
+                c, f, s = struct.unpack_from("<HHI", d, p); p += 8
+                if c == 0x7F7F: break
+                if c in (0x3335, 0x3338): r[c] = (f, d[p:p + s])
+                p += s
+            if 0x3335 not in r or 0x3338 not in r: continue
+            name = self.body(r[0x3335][0], r[0x3335][1], 0x3335).decode("utf-16le", "replace").rstrip("\0")
+            if name in wanted: out[name] = self.body(r[0x3338][0], r[0x3338][1], 0x3338)
+        for name, b in out.items():
+            seen, L = set(), []
+            for i in range(struct.unpack_from("<i", b, 0)[0]):
+                h = struct.unpack_from("<H", b, 6 + i * 20)[0]
+                if h in seen or h not in objs: continue
+                seen.add(h); typ, o = objs[h]
+                if 0x4445 not in o or 0x4446 not in o: continue
+                L.append((self.body(*o[0x4445]).decode("utf-16le", "replace").rstrip("\0"), typ, self.body(o[0x4446][0], o[0x4446][1], 0x4446)))
+            out[name] = L
+        return out
+
     def image_index(self):
         idx = {}
         for cid, fl, off, sz in self.chunks():

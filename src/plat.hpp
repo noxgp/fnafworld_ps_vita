@@ -57,10 +57,12 @@ void pauseAll(bool p);
 int  channelPos(int ch);
 int  channelSound(int ch);
 bool soundPlaying(int sound);
+bool havePcMusic();       // full-length tracks of the PC version are in the data
+void switchPcMusic();     // after PC OPTIONS > PC MUSIC changed
 }
 
 namespace plat {
-extern int optCamMap, optStick, optMenuSnd, optCredit, optLoadIcon, optCRT, optPcAnim, optAuto, optSkip, optFast, optHpBar, optHideStick, optFps, optPcFx;
+extern int optCamMap, optStick, optMenuSnd, optCredit, optLoadIcon, optCRT, optPcAnim, optAuto, optSkip, optFast, optHpBar, optHideStick, optFps, optPcFx, optPcIntro, optPcEnd, optPcText, optPcMus, optPcPlat;
 extern bool crouch, spaceManual, fireHeld;   // Freddy in Space: Down is held / the player fires with Square, no automatic fire   // Extra Options
 struct Touch { int id; float x, y; bool down; };
 void pollInput();

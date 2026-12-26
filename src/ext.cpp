@@ -81,6 +81,14 @@ static IniData* iniFor(const std::string& name) {
     return d;
 }
 
+// for the scenes the port adds: the same files the game's own Ini object uses
+int iniGetInt(const std::string& file, const std::string& group, const std::string& item) {
+    auto* s = iniFor(file)->item(group, item, false); return s ? atoi(s->c_str()) : 0;
+}
+void iniPutInt(const std::string& file, const std::string& group, const std::string& item, int v) {
+    IniData* d = iniFor(file); *d->item(group, item, true) = std::to_string(v); d->dirty = true; d->save();
+}
+
 static std::string valToStr(const Value& v) {
     if (v.t == Value::STR) return v.s;
     if (v.t == Value::INT) return std::to_string(v.i);
