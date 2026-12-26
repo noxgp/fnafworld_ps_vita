@@ -146,6 +146,7 @@ struct OIDef {
     short shape = 0, fill = 0, border = 0, lineFlags = 0;
     int bcolor = 0, c1 = 0, c2 = 0, gflags = 0;
     bool hasFadeIn = false, hasFadeOut = false;
+    int fadeOutMs = 0;   // plain "fade" transition when the object is destroyed
 };
 
 struct LO { short handle = 0, oiHandle = 0; int x = 0, y = 0; short parentType = 0, value = 0, layer = 0, type = 0; };

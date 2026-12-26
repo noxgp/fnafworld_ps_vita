@@ -46,16 +46,18 @@ struct Obj {
     int z = 0;                  // draw order within layer
     // image
     int img = -1;
+    int rcAnim = 0, rcDir = 0, raAnimOn = -1, raAnimDir = -1, raAnimNumberOfFrame = 0;
+    int raAnimForced = 0, raAnimDirForced = 0, raAnimSpeedForced = 0, raAnimFrameForced = 0;
     int imgW = 0, imgH = 0, hotX = 0, hotY = 0;   // unscaled image info
     float scaleX = 1, scaleY = 1, angle = 0;
     int ink = 0, inkParam = 0;
     int blend = 0;              // 0 opaque .. 255 invisible ("alpha coefficient")
     int effect = 0;             // shader effect index (unused visually)
-    int rcAnim = 0, rcSpeed = 0, rcDir = 0, rcMinSpeed = 0, rcMaxSpeed = 100;
-    int raAnimOn = -1, raAnimDir = -1, raAnimFrame = 0, raAnimCounter = 0;
+    int rcSpeed = 0, rcMinSpeed = 0, rcMaxSpeed = 100;
+    int raAnimFrame = 0, raAnimCounter = 0;
     int raAnimDelta = 0, raAnimDeltaSpeed = 0, raAnimSpeed = -1, raAnimMinSpeed = -1, raAnimMaxSpeed = -1;
-    int raAnimNumberOfFrame = 0, raAnimRepeat = 0, raAnimRepeatLoop = 0;
-    int raAnimForced = 0, raAnimDirForced = 0, raAnimSpeedForced = 0, raAnimFrameForced = 0, raAnimPreviousDir = -1;
+    int raAnimRepeat = 0, raAnimRepeatLoop = 0;
+    int raAnimPreviousDir = -1;
     bool raAnimStopped = false;
     Anim* raAnimOffset = nullptr;
     AnimDir* raAnimDirOffset = nullptr;
@@ -82,6 +84,7 @@ struct Obj {
     // runtime
     int createdLoop = 0;
     int forEachIndex = 0;
+    int64_t ghostAt = 0;
     void setImage(int h);
 };
 
@@ -98,7 +101,7 @@ struct OIL {
 // The conditions an event starts with, as far as they are plain tests without side effects, packed together. Most of
 // FNaF World's 2200 map and battle events fail right here, without touching the event itself.
 struct QuickCond {
-    enum K : uint8_t { VAR, COUNTER, ANIM, ANIMEND, HIDDEN, SHOWN, NUMBER, LOOP, ONCE, NEVER } k; bool neg; short cmp; short idx; int v;
+    enum K : uint8_t { VAR, COUNTER, ANIM, ANIMEND, HIDDEN, SHOWN, NUMBER, STOPPED, CLICK, LOOP, ONCE, NEVER } k; bool neg; short cmp; short idx; int v;
     OIL* l; const std::vector<OIL*>* ls;   // one list, or the lists of a qualifier
 };
 
@@ -175,6 +178,7 @@ struct Run {
     // misc
     std::vector<bool> layerVisible;
     bool layerOn(const Obj* o) const { return o->layer < 0 || o->layer >= (int)layerVisible.size() || layerVisible[o->layer]; }
+    int64_t ghostT(const Obj* o) const { return timer - o->ghostAt; }
     int displayW = 960, displayH = 544;
 
     // --- api
@@ -185,12 +189,17 @@ struct Run {
     void draw();
     // objects
     OIL* getOil(short oi);
+    const std::vector<short>& named(const std::string& name);   // handles of the objects called so
     const std::vector<OIL*>& oilsOf(short oi);   // the object's list, or those of all objects with the qualifier
     Obj* createObject(short oi, int x, int y, int layer, short hfii);
     std::vector<int> fireGroups;   // Freddy in Space: the events that fire the gun
     void fireGun();
     void destroyObject(Obj* o);
     void flushDestroyed();
+    // Fusion counts positions in the frame, also for an object that stays on the screen while the picture scrolls
+    // ("follow the frame" off). Its x, y here are screen positions, so these are what has to be added.
+    int offX(const Obj* o) const; int offY(const Obj* o) const;
+    std::vector<Obj*> ghosts;   // destroyed objects with a "fade out" transition: only drawn, until it ends
     int  random(int n);
     // selection
     std::vector<Obj*>& selected(OIL* l);

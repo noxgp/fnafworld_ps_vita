@@ -93,6 +93,12 @@ OIL* Run::getOil(short oi) {
     return l;
 }
 
+const std::vector<short>& Run::named(const std::string& name) {
+    static std::unordered_map<std::string, std::vector<short>> cache;
+    auto it = cache.find(name); if (it != cache.end()) return it->second;
+    auto& v = cache[name]; for (auto& kv : app->ois) if (kv.second->name == name) v.push_back(kv.first);
+    return v;
+}
 const std::vector<OIL*>& Run::oilsOf(short oi) {
     static const std::vector<OIL*> none;
     if (oi >= 0) { OIL* l = getOil(oi); return l ? l->self : none; }
@@ -213,7 +219,10 @@ void Run::destroyObject(Obj* o) {
     destroyQueue.push_back(o);
 }
 
+int Run::offX(const Obj* o) const { return gWorld && (o->def->oeFlags & 2048) ? winX : 0; }
+int Run::offY(const Obj* o) const { return gWorld && (o->def->oeFlags & 2048) ? winY : 0; }
 void Run::flushDestroyed() {
+    for (size_t k = 0; k < ghosts.size();) if (ghostT(ghosts[k]) >= ghosts[k]->def->fadeOutMs) { delete ghosts[k]; ghosts.erase(ghosts.begin() + k); } else k++;
     if (destroyQueue.empty()) return;
     for (Obj* o : destroyQueue) {
         if (o->ext) { o->ext->destroy(this); delete o->ext; o->ext = nullptr; extObjs.erase(std::remove(extObjs.begin(), extObjs.end(), o), extObjs.end()); }
@@ -222,6 +231,9 @@ void Run::flushDestroyed() {
         objects.erase(std::remove(objects.begin(), objects.end(), o), objects.end());
         for (auto& kv : forEachLists) { auto& f = kv.second; f.erase(std::remove(f.begin(), f.end(), o), f.end()); }
         for (auto& kv : forEachCur) if (kv.second == o) kv.second = nullptr;
+        if (gWorld && o->def->fadeOutMs && o->visible && o->shown && o->img >= 0 && ghosts.size() < 32) {   // it fades away instead of vanishing
+            Obj* g = new Obj(*o); g->ext = nullptr; g->mv = nullptr; g->oil = nullptr; g->hasAnim = false; g->dead = false; g->ghostAt = timer; ghosts.push_back(g);
+        }
         if (trigObj == o) trigObj = nullptr;
         if (trig2ndObj == o) trig2ndObj = nullptr;
         delete o;
@@ -276,6 +288,7 @@ void Run::startFrame(int index) {
     app->loadFrame(index, *fr);
     // reset state
     for (Obj* o : objects) { if (o->ext) { o->ext->destroy(this); delete o->ext; } delete o; }
+    for (Obj* g : ghosts) delete g; ghosts.clear();
     quickAt.clear(); objects.clear(); destroyQueue.clear(); extObjs.clear(); qualOils.clear(); touched.clear();
     for (OIL* l : oilList) delete l;
     oils.clear(); oilList.clear(); oilFast.clear();
@@ -469,7 +482,7 @@ void Run::setCounters(const std::string& all) {
             size_t c = all.find(',', p0); a = all.substr(p0, c == std::string::npos ? std::string::npos : c - p0); p0 = c == std::string::npos ? all.size() + 1 : c + 1;
             size_t eq = a.find('=');
             if (eq != std::string::npos) { std::string nm = a.substr(0, eq); size_t dot = nm.rfind('.'); int val = atoi(a.c_str() + eq + 1);
-                if (dot != std::string::npos) { int vi = atoi(nm.c_str() + dot + 1); nm.resize(dot); for (Obj* o : objects) if (o->def->name == nm && vi < (int)o->values.size()) o->values[vi] = Value(val); else if (o->def->name == nm) { o->values.resize(vi + 1, Value(0)); o->values[vi] = Value(val); } }
+                if (dot != std::string::npos) { int vi = atoi(nm.c_str() + dot + 1); nm.resize(dot); if (vi >= 900) { for (Obj* o : objects) if (o->def->name == nm) (vi == 900 ? o->x : o->y) = val; } else for (Obj* o : objects) if (o->def->name == nm && vi < (int)o->values.size()) o->values[vi] = Value(val); else if (o->def->name == nm) { o->values.resize(vi + 1, Value(0)); o->values[vi] = Value(val); } }
                 else for (Obj* o : objects) if (o->type == 7 && o->def->name == nm) o->cval = Value(val); }
         }
     }
@@ -735,7 +748,7 @@ Value Run::evalToken() {
         // common object expressions
         if (lo < 32 || hi < 80) {
             switch (hi) {
-                case 1: return Value(o ? o->y : 0);
+                case 1: return Value(o ? o->y + offY(o) : 0);
                 case 2: return Value(o ? o->raAnimFrame : 0);
                 case 3: return Value(o ? o->rcSpeed : 0);
                 case 15: { int n = 0; for (OIL* l : oilsOf(t.oi)) for (Obj* q : l->objs) if (gWorld || !q->dead) n++; return Value(n); }
@@ -744,7 +757,7 @@ Value Run::evalToken() {
                 case 8: { if (!o) return Value(0); int a, b, c, d; bbox(o, a, b, c, d); return Value(c); }
                 case 9: { if (!o) return Value(0); int a, b, c, d; bbox(o, a, b, c, d); return Value(b); }
                 case 10: { if (!o) return Value(0); int a, b, c, d; bbox(o, a, b, c, d); return Value(d); }
-                case 11: return Value(o ? o->x : 0);
+                case 11: return Value(o ? o->x + offX(o) : 0);
                 case 12: return Value(o ? o->number : 0);
                 case 14: return Value(o ? o->raAnimOn : 0);
                 case 16: { if (!o) return Value(0); Value* p = objValue(o, t.num); return p ? *p : Value(0); }
@@ -812,6 +825,7 @@ void Run::bbox(Obj* o, int& x1, int& y1, int& x2, int& y2) {
 void Run::bboxRaw(Obj* o, int& x1, int& y1, int& x2, int& y2) {
     if ((o->type == 2 || o->type >= 32) && o->img >= 0) {
         float sx = o->scaleX, sy = o->scaleY;
+        if (sx == 1 && sy == 1 && o->angle == 0) { x1 = o->x - o->hotX; y1 = o->y - o->hotY; x2 = x1 + o->imgW; y2 = y1 + o->imgH; return; }
         float l = o->x - o->hotX * sx, r = l + o->imgW * sx;
         float t = o->y - o->hotY * sy, b = t + o->imgH * sy;
         if (l > r) std::swap(l, r);
@@ -1072,8 +1086,12 @@ void Run::moveObjects() {
     for (size_t k = 0; k < objects.size(); k++) {
         Obj* o = objects[k];
         if (!o->dead && o->flashMs > 0) { o->flashAcc += (int)timerDelta; if (o->flashAcc >= o->flashMs) { o->flashAcc = 0; o->shown = !o->shown; } }
-        if (!o->dead && o->mv && o->mv->type == 4) { moveBall(o); continue; }
-        if (o->dead || !o->mv || o->mv->type != 5 || o->mv->steps.empty()) continue;
+        if (o->dead || !o->mv) continue;
+        // like Fusion: what a movement drives shows its "walking" animation (number 1) while it has speed, "stopped" (0)
+        // when it stands. The game asks for it: Munchies counts as arrived only then.
+        if (gWorld && o->mv->type >= 4) o->rcAnim = 1;
+        if (o->mv->type == 4) { moveBall(o); continue; }
+        if (o->mv->type != 5 || o->mv->steps.empty()) continue;
         if (o->mtSpeed == 0) {
             if (o->mtPause == 0) { o->rcSpeed = 0; continue; }
             o->mtPause -= (int)timerDelta;

@@ -323,7 +323,7 @@ const uint8_t* maskOf(int h) {
     const ImgInfo* ii = info(h);
     if (h >= CUSTOM_BASE || !ii || ii->tf == 3) return nullptr;
     auto it = masks.find(h);
-    if (it == masks.end()) { std::vector<uint8_t> b = blobOf(h); makeMask(h, *ii, b); it = masks.find(h); }
+    if (it == masks.end()) { if (ENVC("FNAF_SYNCLOG")) LOG("mask t=%d %d %.0fKB\n", gRunTimer, h, ii->sz/1024.0); std::vector<uint8_t> b = blobOf(h); makeMask(h, *ii, b); it = masks.find(h); }
     return it->second.data();
 }
 bool alphaAt(int h, int px, int py) {
@@ -1149,8 +1149,9 @@ static void panelCursorAfterStep(Run* rh) {
     }
 }
 static Obj* findObj(Run* rh, const char* name, bool needVisible) {
-    for (Obj* o : rh->objects) if (!o->dead && o->def->name == name && (!needVisible || (o->visible && o->shown && o->blend < 250))) return o;
-    return nullptr;
+    Obj* best = nullptr;   // the one created first
+    for (short oi : rh->named(name)) if (OIL* l = rh->getOil(oi)) for (Obj* o : l->objs) if (!o->dead && (!needVisible || (o->visible && o->shown && o->blend < 250))) { if (!best || o->number < best->number) best = o; break; }
+    return best;
 }
 static bool objScreenCenter(Run* rh, Obj* o, float& x, float& y) {
     int x1, y1, x2, y2; rh->bbox(o, x1, y1, x2, y2);
@@ -1945,8 +1946,9 @@ static void trophyCheck() {
     }
 }
 static int counterVal(Run* rh, const char* name) {
-    for (Obj* o : rh->objects) if (!o->dead && o->type == 7 && o->def->name == name) return o->cval.getInt();
-    return 0;
+    Obj* best = nullptr;   // the one created first
+    for (short oi : rh->named(name)) if (OIL* l = rh->getOil(oi)) for (Obj* o : l->objs) if (!o->dead && o->type == 7) { if (!best || o->number < best->number) best = o; break; }
+    return best ? best->cval.getInt() : 0;
 }
 // called every logic step in FNaF World
 static int gSlot = 1;   // save slot in use
@@ -2436,12 +2438,14 @@ void Run::draw() {
         for (auto& b : backdrops) LOG("  bkd L%d %d,%d img=%d w=%d h=%d color=%06x info=%p\n", b.layer, b.x, b.y, b.img, b.w, b.h, b.color, b.img >= 0 ? (void*)gfx::info(b.img) : nullptr);
         for (Obj* o : objects) if (!o->dead && o->visible && o->shown) LOG("  obj %s L%d %d,%d img=%d info=%p blend=%d ink=%x\n", o->def->name.c_str(), o->layer, o->x, o->y, o->img, o->img >= 0 ? (void*)gfx::info(o->img) : nullptr, o->blend, o->ink); } }
     Obj* persp = nullptr;
-    for (Obj* o : objects) if (o->type == 32 && !o->dead && o->visible && o->shown && o->layer < (int)layerVisible.size() && layerVisible[o->layer]) { persp = o; break; }
+    if (!gWorld) for (Obj* o : objects) if (o->type == 32 && !o->dead && o->visible && o->shown && o->layer < (int)layerVisible.size() && layerVisible[o->layer]) { persp = o; break; }
     if (persp && !gWorld && !ENVC("FNAF_NOPERSP")) gfx::beginCapture(fr->bg); else persp = nullptr;
     std::vector<Warp> warps = pcWarps(this);
     if (!warps.empty()) gfx::beginCapture(fr->bg);
     auto warpBefore = [&](int layer) { for (auto& w : warps) if (w.layer == layer) { gfx::warp(w.effect, w.dir, w.zoom, w.waves, w.pdir); w.layer = -1; } };
-    std::vector<Obj*> sorted(objects.begin(), objects.end());
+    static std::vector<Obj*> sorted; sorted.clear();
+    for (Obj* o : objects) if ((!o->dead && o->visible && o->shown) || (!warps.empty() && o->def->name == "dir keypad")) sorted.push_back(o);
+    for (Obj* g : ghosts) if (g->z >= 0) sorted.push_back(g);
     std::stable_sort(sorted.begin(), sorted.end(), [](Obj* a, Obj* b) { return a->z < b->z; });
     std::vector<std::vector<Obj*>> byLayer(std::max<size_t>(fr->layers.size(), 1) + 16);   // one pass instead of one per layer
     for (Obj* o : sorted) if (o->layer >= 0 && o->layer < (int)byLayer.size()) byLayer[o->layer].push_back(o);
@@ -2488,6 +2492,7 @@ void Run::draw() {
                 continue;
             }
             int op = 255 - o->blend;
+            if (!ghosts.empty() && !o->oil) op = (int)(op * std::max<int64_t>(0, o->def->fadeOutMs - ghostT(o)) / o->def->fadeOutMs);
             if (op <= 0) continue;
             bool indep = (o->def->oeFlags & 2048) != 0;
             float x = o->x - (indep ? 0 : ox), y = o->y - (indep ? 0 : oy);
@@ -2940,7 +2945,7 @@ int main(int argc, char** argv) {
         if (gWorld) { streamParty(rh); streamSelect(rh); gfx::streamPump(640u << 10); }
         uint64_t pf2 = SDL_GetPerformanceCounter();
         if (headless && ENVC("FNAF_STREAM")) SDL_Delay(8);   // test: give the background loader time, as on the console
-        rh->draw();
+        if (!ENVC("FNAF_NODRAW") || shot) rh->draw();   // test: logic only, except for screenshots
         { static bool perf = ENVC("FNAF_PERF") != nullptr; static double sStep = 0, sDraw = 0; static int nPerf = 0;
           if (perf) { double f = 1000.0 / SDL_GetPerformanceFrequency(); sStep += (pf1 - pf0) * f; sDraw += (SDL_GetPerformanceCounter() - pf2) * f;
             if (++nPerf == 120) { LOG("perf f%d objs=%d step %.2f ms draw %.2f ms\n", rh->frameIndex, (int)rh->objects.size(), sStep / nPerf, sDraw / nPerf); sStep = sDraw = 0; nPerf = 0; } } }

@@ -307,6 +307,7 @@ static void readOC(App* app, OIDef* o, size_t off) {
         if (sz > 20) o->extData.assign(v.d + v.p, v.d + v.p + sz - 20);
     }
     o->hasFadeIn = fin != 0; o->hasFadeOut = fout != 0;
+    if (fout) { Reader v(app->file.data(), app->file.size(), base + fout); v.s32(); int id = v.s32(), ms = v.s32(); if (id == 0x45444146 && ms > 0 && ms < 20000) o->fadeOutMs = ms; }   // "FADE"
     if (dat) {
         Reader v(app->file.data(), app->file.size(), base + dat);
         if (o->type == 3 || o->type == 4) {

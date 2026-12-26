@@ -56,7 +56,7 @@ static bool readPosition(Run* rh, Param& p, int& x, int& y, int& layer, int& dir
     if (p.posParent != -1) {
         Obj* par = rh->exprObject(p.posParent);
         if (!par) return false;
-        x += par->x; y += par->y;
+        x += par->x + rh->offX(par); y += par->y + rh->offY(par);
         if (layer == -1 || true) layer = par->layer;
         if (p.posFlags & 2) {
             dir = par->rcDir;
@@ -194,8 +194,8 @@ bool Run::evalCond(Evt& c, bool first) {
             case CODE(-6, -2): return R(keys[keyFromParam(c.p[0])]);
             case CODE(-6, -4): {   // mouse over object
                 int mx = mouseX, my = mouseY;
-                const bool any = app->name.find("World") != std::string::npos;   // FNaF World: hidden touch areas still count
-                return filter(c.p[0].oi, neg, [&](Obj* o) { if (any && plat::gPadArrows && padArrow(o->def->name)) return true;
+                const bool any = gWorld;   // FNaF World: hidden touch areas still count
+                return pick(c.p[0].oi, neg, [&](Obj* o) { if (any && plat::gPadArrows && padArrow(o->def->name)) return true;
                     return (any || (o->visible && o->shown && layerOn(o))) && pointIn(o, mx, my); });
             }
             case CODE(-6, -5): return R(clickCount > 0 && (c.p[0].s1 & 0xFF) == 0);
@@ -203,7 +203,7 @@ bool Run::evalCond(Evt& c, bool first) {
                 if (!(clickCount > 0 && (c.p[0].s1 & 0xFF) == 0)) return false;
                 int mx = mouseX, my = mouseY;
                 if (ENVC("FNAF_CLICKLOG")) { const std::vector<OIL*>& ls = oilsOf(c.p[1].oi); for (OIL* l : ls) for (Obj* q : l->objs) { int a1, b1, a2, b2; bbox(q, a1, b1, a2, b2); LOG("click %d,%d win %d,%d on %s box %d,%d-%d,%d L%d xy=%d,%d hot=%d,%d sz=%d,%d sc=%.2f oe=%x\n", mx, my, winX, winY, q->def->name.c_str(), a1, b1, a2, b2, q->layer, q->x, q->y, q->hotX, q->hotY, q->imgW, q->imgH, q->scaleX, q->def->oeFlags); } }
-                const bool any = app->name.find("World") != std::string::npos;
+                const bool any = gWorld;
                 { bool rr = filter(c.p[1].oi, false, [&](Obj* o) { bool pi = pointIn(o, mx, my); if (ENVC("FNAF_CLICKLOG")) LOG("  pointIn %s -> %d\n", o->def->name.c_str(), (int)pi); return (any || (o->visible && o->shown && layerOn(o))) && pi; }); if (ENVC("FNAF_CLICKLOG")) LOG("  result %d grp %d line %d\n", (int)rr, curGroupIndex, curGroup ? curGroup->line : -1); return rr; }
             }
             default: break;
@@ -239,6 +239,12 @@ bool Run::evalCond(Evt& c, bool first) {
         case -4: { // overlapping
             short oi2 = c.p[0].oi;
             const std::vector<OIL*>& ls2 = oilsOf(oi2);
+            if (!neg) {   // the usual answer is no: look before building any list
+                auto of = [&](OIL* l) -> const std::vector<Obj*>& { return l->selStamp == evtCount ? l->sel : l->objs; };
+                bool hit = false;
+                for (OIL* l : oilsOf(oi)) { for (Obj* o : of(l)) { for (OIL* m : ls2) { for (Obj* b : of(m)) if (collide(o, b)) { hit = true; break; } if (hit) break; } if (hit) break; } if (hit) break; }
+                if (!hit) return false;
+            }
             size_t nOthers = 0; for (OIL* l : ls2) nOthers += selected(l).size();
             const std::vector<OIL*>& ls = oilsOf(oi);
             size_t before = 0; for (OIL* l : ls) before += selected(l).size();
@@ -271,10 +277,10 @@ bool Run::evalCond(Evt& c, bool first) {
             int mask = c.p[0].hasExp ? (1 << (evalInt(c.p[0]) & 31)) : c.p[0].i1;
             return pick(oi, neg, [&](Obj* o) { return (mask >> (o->rcDir & 31)) & 1; });
         }
-        case -16: if (constant(c.p[0], k0)) return pick(oi, neg, [&](Obj* o) { return compareInts(o->y, k0, c.p[0].exp.cmp); });
-            return filter(oi, neg, [&](Obj* o) { return compareInts(o->y, evalInt(c.p[0]), c.p[0].exp.cmp); });
-        case -17: if (constant(c.p[0], k0)) return pick(oi, neg, [&](Obj* o) { return compareInts(o->x, k0, c.p[0].exp.cmp); });
-            return filter(oi, neg, [&](Obj* o) { return compareInts(o->x, evalInt(c.p[0]), c.p[0].exp.cmp); });
+        case -16: if (constant(c.p[0], k0)) return pick(oi, neg, [&](Obj* o) { return compareInts(o->y + offY(o), k0, c.p[0].exp.cmp); });
+            return filter(oi, neg, [&](Obj* o) { return compareInts(o->y + offY(o), evalInt(c.p[0]), c.p[0].exp.cmp); });
+        case -17: if (constant(c.p[0], k0)) return pick(oi, neg, [&](Obj* o) { return compareInts(o->x + offX(o), k0, c.p[0].exp.cmp); });
+            return filter(oi, neg, [&](Obj* o) { return compareInts(o->x + offX(o), evalInt(c.p[0]), c.p[0].exp.cmp); });
         case -20: case -21: {
             if (first && curTrigger == 5 && trigObj && trigParam0 == hi) { setSelection(oi, {trigObj}); return trigObj->oi == oi; }
             if (hi == -21) return filter(oi, neg, [&](Obj* o) { return o->mv && o->mv->type == 5 && o->pathStep >= (int)o->mv->steps.size(); });
@@ -477,6 +483,7 @@ void Run::execAction(Evt& a) {
                 if (!readPosition(this, p, x, y, l, d)) return;
                 Obj* o = createObject(p.cdpOi, x, y, l, p.cdpHFII);
                 if (!o) return;
+                if (offX(o) || offY(o)) placeObj(o, x - offX(o), y - offY(o));
                 if (o->hasAnim && (p.posFlags & 8) == 0) { o->rcDir = d & 31; }
                 // like Fusion's evt_AddCurrentObject: if this event already touched the object's list (conditions
                 // or an earlier action), the new instance is appended to the selection, otherwise it becomes the
@@ -496,9 +503,9 @@ void Run::execAction(Evt& a) {
     if (!o) return;
     switch (hi) {
         case 0: return;
-        case 1: { int x, y, l, d; if (readPosition(this, a.p[0], x, y, l, d)) placeObj(o, x, y); return; }
-        case 2: placeObj(o, evalInt(a.p[0]), o->y); return;
-        case 3: placeObj(o, o->x, evalInt(a.p[0])); return;
+        case 1: { int x, y, l, d; if (readPosition(this, a.p[0], x, y, l, d)) placeObj(o, x - offX(o), y - offY(o)); return; }
+        case 2: placeObj(o, evalInt(a.p[0]) - offX(o), o->y); return;
+        case 3: placeObj(o, o->x, evalInt(a.p[0]) - offY(o)); return;
         case 4:
             if (o->mv && o->mv->type == 4) { if (!o->ballStop) { o->ballStop = o->rcSpeed | 0x8000; o->rcSpeed = 0; o->ballSpeed = 0; } return; }
             if (o->mv && o->mv->type == 5) pathStop(o); o->mvStopped = true; o->rcSpeed = 0; return;
@@ -509,7 +516,7 @@ void Run::execAction(Evt& a) {
             int v = std::max(0, std::min(250, evalInt(a.p[0]))); o->mvSpeed = v;
             if (o->mv && o->mv->type == 4) { o->rcSpeed = v; o->ballSpeed = v << 8; o->ballStop = 0; return; }
             if (o->mv && o->mv->type == 5) { o->mtSpeed = v; o->rcSpeed = v; o->mvStopped = false; } return; }
-        case 14: { int x, y, l, d; if (readPosition(this, a.p[0], x, y, l, d)) { double ang = atan2(-(double)(y - o->y), (double)(x - o->x)); int dd = (int)lround(ang * 16.0 / M_PI); o->rcDir = ((dd % 32) + 32) % 32; updateAnim(o, false); } return; }
+        case 14: { int x, y, l, d; if (readPosition(this, a.p[0], x, y, l, d)) { double ang = atan2(-(double)(y - o->y - offY(o)), (double)(x - o->x - offX(o))); int dd = (int)lround(ang * 16.0 / M_PI); o->rcDir = ((dd % 32) + 32) % 32; updateAnim(o, false); } return; }
         case 15: o->raAnimStopped = true; return;
         case 16: o->raAnimStopped = false; return;
         case 17: { int an = a.p[0].hasExp ? evalInt(a.p[0]) : a.p[0].s1;
@@ -533,9 +540,9 @@ void Run::execAction(Evt& a) {
         case 28: o->flashMs = a.p[0].hasExp ? evalInt(a.p[0]) : a.p[0].i1; o->flashAcc = 0; o->shown = o->flashMs <= 0; return;   // flash
         case 29: case 30: {   // shoot an object in the shooter's direction / toward a position
             Param& p = a.p[0]; int x, y, l, d;
-            int px = p.posX, py = p.posY; x = o->x + px; y = o->y + py; l = o->layer; (void)d;
+            int px = p.posX, py = p.posY; x = o->x + offX(o) + px; y = o->y + offY(o) + py; l = o->layer; (void)d;
             if (gWorld && (p.posFlags & 2)) { int ax, ay; actionPoint(o, ax, ay); x += ax; y += ay; }
-            Obj* b = createObject(p.cdpOi, x, y, l, p.cdpHFII); if (!b) return;
+            Obj* b = createObject(p.cdpOi, x, y, l, p.cdpHFII); if (!b) return; b->x -= offX(b); b->y -= offY(b);
             b->rcDir = gWorld && hi == 29 && !(p.posFlags & 4) ? maskDir(this, p.posDir) : o->rcDir;   // own direction, or the shooter's (flag 4)
             if (hi == 30 && a.p.size() > 1) { int tx, ty, tl, td; if (readPosition(this, a.p[1], tx, ty, tl, td)) { double ang = atan2(-(double)(ty - y), (double)(tx - x)); int dd = (int)lround(ang * 16.0 / M_PI); b->rcDir = ((dd % 32) + 32) % 32; } } static MoveDef shot; shot.type = 4; shot.moveAtStart = 1; shot.mbSpeed = p.shootSpeed; shot.mbDecelerate = 0; shot.dirAtStart = 0;
             b->mv = &shot; b->mvType = 4; b->ballSpeed = p.shootSpeed << 8; b->rcSpeed = p.shootSpeed; b->mvStopped = false;
@@ -729,6 +736,7 @@ void Run::buildQuick() {
             if (lo < 0) {
                 if (c.code == CODE(-1, -1)) { if (q.neg) break; continue; }   // always
                 if (c.code == CODE(-1, -6)) { q.k = QuickCond::ONCE; quick.push_back(q); }
+                else if (c.code == CODE(-6, -7)) { q.k = QuickCond::CLICK; quick.push_back(q); }
                 else if (c.code == CODE(-1, -16) && !c.p.empty()) { q.k = QuickCond::LOOP; q.v = c.p[0].s1; quick.push_back(q); if (!q.neg) continue; }
                 break;
             }
@@ -740,6 +748,7 @@ void Run::buildQuick() {
             } else if (lo == 7 && hi == -81 && c.p.size() == 1 && c.p[0].hasExp && constant(c.p[0], q.v)) { ok = true; q.k = QuickCond::COUNTER; q.cmp = c.p[0].exp.cmp; }
             else if (hi == -3 && c.p.size() == 1 && c.p[0].code != 68) { ok = c.p[0].hasExp ? constant(c.p[0], q.v) : (q.v = c.p[0].s1, true); q.k = QuickCond::ANIM; }
             else if (hi == -2 && i > 0 && c.p.size() == 1 && c.p[0].code != 68) { ok = c.p[0].hasExp ? constant(c.p[0], q.v) : (q.v = c.p[0].s1, true); q.k = QuickCond::ANIMEND; }
+            else if (hi == -7 && c.p.empty()) { ok = true; q.k = QuickCond::STOPPED; }
             else if (hi == -28 && c.p.empty()) { ok = true; q.k = QuickCond::HIDDEN; }
             else if (hi == -29 && c.p.empty()) { ok = true; q.k = QuickCond::SHOWN; }
             else if (hi == -32 && i == 0 && c.p.size() == 1 && c.p[0].code != 68 && constant(c.p[0], q.v)) { ok = true; q.k = QuickCond::NUMBER; q.cmp = c.p[0].exp.cmp; }
@@ -755,6 +764,7 @@ bool Run::quickFails(int gi) const {
     for (int k = quickAt[gi], e = quickAt[gi + 1]; k < e; k++) {
         const QuickCond& q = quick[k];
         if (q.k == QuickCond::LOOP) { if ((curLoopId == q.v) == q.neg) return true; continue; }
+        if (q.k == QuickCond::CLICK) return clickCount <= 0;
         if (q.k == QuickCond::ONCE) return (fr->groups[gi].flags & 1) != 0;
         if (q.k == QuickCond::NEVER) return true;
         OIL* const* L = q.l ? &q.l : q.ls->data(); const size_t n = q.l ? 1 : q.ls->size();
@@ -771,6 +781,7 @@ bool Run::quickFails(int gi) const {
                 case QuickCond::COUNTER: r = o->cval.t == Value::INT ? compareInts(o->cval.i, q.v, q.cmp) : compareValues(o->cval, Value(q.v), q.cmp); break;
                 case QuickCond::ANIM: r = q.v == o->raAnimOn && o->raAnimNumberOfFrame != 0; break;
                 case QuickCond::ANIMEND: r = q.v == o->raAnimOn && o->raAnimNumberOfFrame == 0; break;
+                case QuickCond::STOPPED: r = !o->mv || (o->mv->type == 5 ? o->mtSpeed == 0 : o->mv->type == 4 ? o->rcSpeed == 0 : o->mvStopped); break;
                 case QuickCond::HIDDEN: r = !o->visible || !o->shown || !layerOn(o); break;
                 default: r = o->visible && o->shown && layerOn(o); break;
             }
@@ -934,7 +945,10 @@ bool Run::step() {
     // extensions & animations
     for (size_t i = 0; i < extObjs.size(); i++) { Obj* o = extObjs[i]; if (!o->dead && o->ext) o->ext->handle(this); }
     moveObjects();
-    for (size_t i = 0; i < objects.size(); i++) { Obj* o = objects[i]; if (!o->dead && o->hasAnim) animate(o); }
+    for (size_t i = 0; i < objects.size(); i++) { Obj* o = objects[i]; if (o->dead || !o->hasAnim) continue;
+        // a still picture whose animation, direction and speed are what they were: nothing to do
+        if (o->raAnimNumberOfFrame == 0 && o->rcAnim != 1 && o->rcAnim == o->raAnimOn && o->rcDir == o->raAnimDir && !(o->raAnimForced | o->raAnimDirForced | o->raAnimSpeedForced | o->raAnimFrameForced)) continue;
+        animate(o); }
     if (nextFrame >= 0) return true;
     // start-of-frame events
     if (loopCount == 1) { curTrigger = 2; runTrigger(startTriggers); curTrigger = 0; }
