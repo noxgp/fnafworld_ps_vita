@@ -5,6 +5,7 @@
 #include <SDL2/SDL.h>
 #include <cstdarg>
 #include <list>
+#include <memory>
 #ifdef __vita__
 #include <psp2/kernel/processmgr.h>
 #include <psp2/power.h>
@@ -76,7 +77,7 @@ struct Tex { SDL_Texture* t = nullptr; size_t bytes = 0; std::list<int>::iterato
 static std::unordered_map<int, Tex> texs;
 static std::list<int> lru;
 static size_t texBytes = 0;
-int texMade = 0; int gRunTimer = 0;
+const char* dbgName = ""; int texMade = 0; int gRunTimer = 0;
 #ifdef __vita__
 static size_t TEX_BUDGET = 190u << 20;
 #else
@@ -147,7 +148,9 @@ static void evict() {
 }
 void flushCache() { for (auto& kv : texs) SDL_DestroyTexture(kv.second.t); texs.clear(); lru.clear(); texBytes = 0; }
 
+static void slowIo(size_t bytes) { static int on = ENVC("FNAF_SLOWIO") ? 1 : 0; if (on) SDL_Delay(2 + (Uint32)(bytes / 12000)); }   // test: a memory card of 12 MB/s
 static std::vector<uint8_t> blobOf(int h) {
+    slowIo(info(h) ? info(h)->sz : 0);
     std::vector<uint8_t> b; const ImgInfo* ii = info(h); if (!ii) return b;
     b.resize(ii->sz);
     fseek(pak, ii->off, SEEK_SET);
@@ -210,7 +213,7 @@ static SDL_Texture* tex(int h) {
     if (it != texs.end()) { lru.erase(it->second.it); lru.push_front(h); it->second.it = lru.begin(); return it->second.t; }
     const ImgInfo* ii = info(h); if (!ii) return nullptr;
     std::vector<uint8_t> b = blobOf(h); if (b.empty()) return nullptr;
-    if (ENVC("FNAF_SYNCLOG")) LOG("sync t=%d %d %.0fKB cache %.1fMB\n", gRunTimer, h, ii->sz/1024.0, texBytes/1048576.0);
+    if (ENVC("FNAF_SYNCLOG")) LOG("sync t=%d %d <%s> %.0fKB cache %.1fMB\n", gRunTimer, h, dbgName, ii->sz/1024.0, texBytes/1048576.0);
     return makeTex(h, b);
 }
 static size_t maskBytes = 0;
@@ -272,7 +275,7 @@ static int streamMain(void*) {
         int h = stQueue.front(); stQueue.pop_front();
         SDL_UnlockMutex(stMutex);
         const ImgInfo* ii = info(h); std::vector<uint8_t> b;
-        if (f && ii) { b.resize(ii->sz); fseek(f, ii->off, SEEK_SET); if (fread(b.data(), 1, ii->sz, f) != ii->sz) b.clear(); }
+        if (f && ii) { slowIo(ii->sz); b.resize(ii->sz); fseek(f, ii->off, SEEK_SET); if (fread(b.data(), 1, ii->sz, f) != ii->sz) b.clear(); }
         SDL_LockMutex(stMutex);
         stReadyBytes += b.size(); stReady.emplace_back(h, std::move(b));
     }
@@ -300,6 +303,7 @@ void want(const int* imgs, int n, bool urgent) {
     }
     if (locked) { SDL_CondSignal(stCond); SDL_UnlockMutex(stMutex); }
 }
+size_t cached() { return texBytes; }
 bool streamIdle() { if (!stThread) return true; SDL_LockMutex(stMutex); bool i = stPending.empty(); SDL_UnlockMutex(stMutex); return i; }
 void streamPump(size_t maxBytes) {
     if (!stThread) return;
@@ -401,11 +405,26 @@ void preload(const std::vector<int>& imgs) {
     LOG("frame images %d, %.1f MB\n", (int)imgs.size(), total / 1048576.0);
     uint64_t t0 = SDL_GetTicks64();
     size_t loaded = 0;
+    std::vector<int> need; std::unordered_set<int> once;
     for (int h : imgs) {
-        const ImgInfo* ii = info(h); if (!ii) continue;
-        if (texs.count(h)) continue;
-        if (texBytes + ii->sz > TEX_BUDGET || loaded + ii->sz > preloadCap) break;
-        tex(h); loaded += ii->sz;
+        const ImgInfo* ii = info(h); if (!ii || h >= CUSTOM_BASE || texs.count(h) || !once.insert(h).second) continue;
+        if (texBytes + loaded + ii->sz > TEX_BUDGET || loaded + ii->sz > preloadCap) break;
+        need.push_back(h); loaded += ii->sz;
+    }
+    // in file order, neighbours in one read: hundreds of small reads take far longer than a few large ones
+    std::sort(need.begin(), need.end(), [](int a, int b) { return info(a)->off < info(b)->off; });
+    std::vector<uint8_t> chunk, one;
+    for (size_t i = 0; i < need.size();) {
+        const size_t from = info(need[i])->off; size_t to = from + info(need[i])->sz, j = i + 1;
+        while (j < need.size() && info(need[j])->off <= to + (24u << 10) && info(need[j])->off + info(need[j])->sz - from <= (1u << 20)) { to = std::max(to, (size_t)info(need[j])->off + info(need[j])->sz); j++; }
+        chunk.resize(to - from); slowIo(chunk.size());
+        fseek(pak, (long)from, SEEK_SET);
+        const size_t got = fread(chunk.data(), 1, chunk.size(), pak);
+        for (; i < j; i++) {
+            const ImgInfo* ii = info(need[i]); const size_t o = ii->off - from;
+            if (o + ii->sz > got) continue;
+            one.assign(chunk.begin() + o, chunk.begin() + o + ii->sz); makeTex(need[i], one);
+        }
         loadingTick();
     }
     LOG("preloaded %.1f MB in %d ms (cache %.1f MB)\n", loaded / 1048576.0, (int)(SDL_GetTicks64() - t0), texBytes / 1048576.0);
@@ -751,18 +770,23 @@ namespace snd {
 static SDL_AudioDeviceID dev = 0;
 static const int NCH = 48;
 static const int OUT_RATE = 44100;
-struct Sample { std::vector<uint8_t> ogg; int rate = 0, channels = 0; bool ok = false, pc = false; };
+typedef std::shared_ptr<std::vector<uint8_t>> Data;
+struct Sample { Data ogg; int rate = 0, channels = 0; bool ok = false, pc = false, big = false; uint32_t used = 0; };
 static std::vector<Sample> samples;
 struct Chan {
     int sound = -1; stb_vorbis* v = nullptr; int loops = 1; int vol = 100; bool paused = false;
     int rate = 44100, nch = 1; short buf[4096]; int bufN = 0, bufPos = 0; uint32_t frac = 0; int64_t played = 0;
-    bool active() const { return v != nullptr; }
+    int asked = -1;          // the number the game asked for (a PC track can stand in for it)
+    int prio = -1;           // 1 uninterruptible, 0 plain, -1 no rule
+    bool waiting = false;    // the sound thread is still opening it
+    uint32_t gen = 0; Data data;
+    bool busy() const { return v != nullptr || waiting; }
 };
 static Chan ch[NCH];
 static int mainVol = 100;
 static std::vector<int> pendingStops;
 
-static void closeChan(Chan& c) { if (c.v) { stb_vorbis_close(c.v); c.v = nullptr; } c.sound = -1; c.bufN = c.bufPos = 0; }
+static void closeChan(Chan& c) { if (c.v) { stb_vorbis_close(c.v); c.v = nullptr; } c.data.reset(); c.waiting = false; c.gen++; c.sound = c.asked = -1; c.prio = -1; c.bufN = c.bufPos = 0; }
 
 static bool refill(Chan& c) {
     int n = stb_vorbis_get_samples_short_interleaved(c.v, c.nch, c.buf, 4096);
@@ -804,14 +828,14 @@ static void mix(void*, Uint8* stream, int len) {
     for (int i = 0; i < frames * 2; i++) { int v = acc[i]; out[i] = (int16_t)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v)); }
 }
 
-static void loadSamples();
+static void loadSamples(); static void openerStart(); static void openerStop();
 bool init() {
     SDL_AudioSpec want = {}, have = {};
     want.freq = OUT_RATE; want.format = AUDIO_S16SYS; want.channels = 2; want.samples = 1024; want.callback = mix;
     dev = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
     if (!dev) { LOG("audio open failed: %s\n", SDL_GetError()); }
     loadSamples();
-    if (dev) SDL_PauseAudioDevice(dev, 0);
+    if (dev) { openerStart(); SDL_PauseAudioDevice(dev, 0); }
     return true;
 }
 void initSilent() { loadSamples(); }
@@ -823,74 +847,163 @@ void advance(int ms) {
 // The Android data has sounds 0-294 (Update 2 uses the last ones). pNNNN.ogg: full-length PC music and PC-only sounds.
 static const int NSOUND = 320;
 static bool gHavePcMusic = false;
+static const size_t BIG = 150u << 10;   // long tracks stay on the memory card until they are played
+static std::string sampleFile(int i, bool pc) { char n[64]; snprintf(n, sizeof n, "snd/%c%04d.ogg", pc ? 'p' : 's', i); return data_path(n); }
+static bool probe(Sample& sm) {
+    if (!sm.ogg || sm.ogg->empty()) return false;
+    int err; stb_vorbis* v = stb_vorbis_open_memory(sm.ogg->data(), (int)sm.ogg->size(), &err, nullptr);
+    if (!v) return false;
+    stb_vorbis_info inf = stb_vorbis_get_info(v); sm.rate = inf.sample_rate; sm.channels = inf.channels; stb_vorbis_close(v);
+    return true;
+}
 static void loadSample(int i, bool pc) {
-    Sample& sm = samples[i]; sm = Sample();
-    char n[64]; snprintf(n, sizeof n, "snd/%c%04d.ogg", pc ? 'p' : 's', i);
-    sm.ogg = readFile(data_path(n)); sm.pc = pc;
-    if (sm.ogg.empty()) return;
-    int err; stb_vorbis* v = stb_vorbis_open_memory(sm.ogg.data(), (int)sm.ogg.size(), &err, nullptr);
-    if (v) { stb_vorbis_info inf = stb_vorbis_get_info(v); sm.rate = inf.sample_rate; sm.channels = inf.channels; sm.ok = true; stb_vorbis_close(v); }
+    Sample& sm = samples[i]; sm = Sample(); sm.pc = pc;
+    FILE* f = fopen(sampleFile(i, pc).c_str(), "rb"); if (!f) return;
+    fseek(f, 0, SEEK_END); size_t n = (size_t)ftell(f); fseek(f, 0, SEEK_SET);
+    sm.big = n > BIG;
+    if (sm.big) { sm.ok = true; fclose(f); return; }
+    sm.ogg = std::make_shared<std::vector<uint8_t>>(n);
+    if (fread(sm.ogg->data(), 1, n, f) != n) sm.ogg->clear();
+    fclose(f);
+    sm.ok = probe(sm);
 }
 static std::vector<char> hasPc, hasAndroid;
 static void loadSamples() {
     samples.resize(NSOUND); hasPc.assign(NSOUND, 0); hasAndroid.assign(NSOUND, 0);
     for (int i = 0; i < NSOUND; i++) {
-        for (int pc = 0; pc < 2; pc++) {
-            char n[64]; snprintf(n, sizeof n, "snd/%c%04d.ogg", pc ? 'p' : 's', i);
-            if (FILE* f = fopen(data_path(n).c_str(), "rb")) { fclose(f); (pc ? hasPc : hasAndroid)[i] = 1; }
-        }
+        for (int pc = 0; pc < 2; pc++) if (FILE* f = fopen(sampleFile(i, pc).c_str(), "rb")) { fclose(f); (pc ? hasPc : hasAndroid)[i] = 1; }
         if (!hasPc[i] && !hasAndroid[i]) continue;
         if (hasPc[i] && hasAndroid[i]) gHavePcMusic = true;
         loadSample(i, hasPc[i] && (plat::optPcMus || !hasAndroid[i]));
     }
 }
 bool havePcMusic() { return gHavePcMusic; }
-void switchPcMusic() {   // what is playing starts again with the other version of the track
-    SDL_LockAudioDevice(dev);
-    struct Again { int c, sound, loops; bool paused; }; std::vector<Again> again;
-    for (int c = 0; c < NCH; c++) if (ch[c].v && hasPc[ch[c].sound] && hasAndroid[ch[c].sound]) { again.push_back({c, ch[c].sound, ch[c].loops, ch[c].paused}); closeChan(ch[c]); }
-    for (int i = 0; i < NSOUND; i++) if (hasPc[i] && hasAndroid[i] && samples[i].pc != (plat::optPcMus != 0)) loadSample(i, plat::optPcMus != 0);
-    SDL_UnlockAudioDevice(dev);
-    for (auto& a : again) { play(a.sound, a.c, a.loops, -1); if (a.paused) pauseChannel(a.c, true); }
-}
-void shutdown() { if (dev) SDL_CloseAudioDevice(dev); }
 
-void play(int sound, int channel, int loops, int volume) {
+// Opening a sound (reading a long track, building the decoder's tables) takes several milliseconds on the console:
+// a thread does it, so starting an attack or changing the music never holds up the picture.
+static SDL_mutex* smpMutex = nullptr;   // guards Sample::ogg of the long tracks
+static uint32_t useTick = 0;
+static Data dataOf(int sound, bool& pc) {
+    if (smpMutex) SDL_LockMutex(smpMutex);
+    Sample& sm = samples[sound]; Data d = sm.ogg; pc = sm.pc; sm.used = ++useTick;
+    if (smpMutex) SDL_UnlockMutex(smpMutex);
+    return d;
+}
+static Data readBig(int sound, bool pc) {
+    std::vector<uint8_t> raw = readFile(sampleFile(sound, pc)); if (raw.empty()) return nullptr;
+    Data d = std::make_shared<std::vector<uint8_t>>(std::move(raw));
+    if (smpMutex) SDL_LockMutex(smpMutex);
+    size_t kept = 0; for (auto& q : samples) if (q.big && q.ogg) kept += q.ogg->size();
+    while (kept + d->size() > (5u << 20)) {   // keep the last few (map music, battle music, victory)
+        Sample* old = nullptr; for (auto& q : samples) if (q.big && q.ogg && (!old || q.used < old->used)) old = &q;
+        if (!old) break;
+        kept -= old->ogg->size(); old->ogg.reset();
+    }
+    if (samples[sound].pc == pc) samples[sound].ogg = d;
+    if (smpMutex) SDL_UnlockMutex(smpMutex);
+    return d;
+}
+struct Job { int c, sound; uint32_t gen; };
+static SDL_Thread* opThread = nullptr; static SDL_mutex* opMutex = nullptr; static SDL_cond* opCond = nullptr;
+static std::deque<Job> opJobs; static bool opQuit = false;
+static void openNow(const Job& j) {
+    bool pc = false; Data d = dataOf(j.sound, pc);
+    if (!d) d = readBig(j.sound, pc);
+    int err; stb_vorbis* v = d ? stb_vorbis_open_memory(d->data(), (int)d->size(), &err, nullptr) : nullptr;
+    stb_vorbis_info inf = {}; if (v) inf = stb_vorbis_get_info(v);
+    SDL_LockAudioDevice(dev);
+    Chan& c = ch[j.c];
+    const bool mine = c.waiting && c.gen == j.gen;   // stopped or replaced meanwhile?
+    if (mine) {
+        if (v) { c.v = v; c.data = d; c.rate = inf.sample_rate; c.nch = inf.channels; c.waiting = false; }
+        else closeChan(c);
+    }
+    SDL_UnlockAudioDevice(dev);
+    if (v && !mine) stb_vorbis_close(v);
+}
+static int openerMain(void*) {
+    SDL_LockMutex(opMutex);
+    while (!opQuit) {
+        if (opJobs.empty()) { SDL_CondWait(opCond, opMutex); continue; }
+        Job j = opJobs.front(); opJobs.pop_front();
+        SDL_UnlockMutex(opMutex); openNow(j); SDL_LockMutex(opMutex);
+    }
+    SDL_UnlockMutex(opMutex);
+    return 0;
+}
+static void openerStart() {
+    opMutex = SDL_CreateMutex(); opCond = SDL_CreateCond(); smpMutex = SDL_CreateMutex();
+    opThread = SDL_CreateThread(openerMain, "sounds", nullptr);
+}
+static void openerStop() {
+    if (!opThread) return;
+    SDL_LockMutex(opMutex); opQuit = true; SDL_CondSignal(opCond); SDL_UnlockMutex(opMutex);
+    SDL_WaitThread(opThread, nullptr); opThread = nullptr;
+}
+void shutdown() { openerStop(); if (dev) SDL_CloseAudioDevice(dev); }
+
+// ---- sounds the Android version replaced with others or left out. The events get numbers from 1000 up (see pcSounds
+// in run.cpp); with PC MUSIC on and the PC files there, the PC sound plays, else what Android has (-1: nothing).
+struct Swap { int android, pc; };
+static std::vector<Swap> swaps;
+int swapSound(int android, int pc) {
+    for (size_t i = 0; i < swaps.size(); i++) if (swaps[i].android == android && swaps[i].pc == pc) return 1000 + (int)i;
+    swaps.push_back({android, pc}); return 1000 + (int)swaps.size() - 1;
+}
+static int resolve(int s) {
+    if (s < 1000 || s - 1000 >= (int)swaps.size()) return s;
+    const Swap& w = swaps[s - 1000];
+    return plat::optPcMus && w.pc < NSOUND && hasPc[w.pc] ? w.pc : w.android;
+}
+void play(int sound, int channel, int loops, int volume, int prio) {
+    const int asked = sound; sound = resolve(sound);
+    if (sound < 0 && asked >= 1000) return;
     if (sound < 0 || sound >= (int)samples.size() || !samples[sound].ok) { LOG("missing sound %d\n", sound); return; }
+    // an uninterruptible sound plays to its end unless another uninterruptible one takes the channel
+    if (prio == 0 && channel >= 0 && channel < 32 && ch[channel].prio == 1 && ch[channel].busy() && ch[channel].loops == 1) return;
     if (ENVC("FNAF_SNDLOG")) LOG("snd play %d ch %d\n", sound, channel);
     SDL_LockAudioDevice(dev);
     if (channel < 0 || channel >= 32) {
         channel = -1;
-        for (int i = 32; i < NCH; i++) if (!ch[i].v) { channel = i; break; }
+        for (int i = 32; i < NCH; i++) if (!ch[i].busy()) { channel = i; break; }
         if (channel < 0) channel = 32;
         ch[channel].vol = 100;
     }
     Chan& c = ch[channel];
     closeChan(c);
-    int err;
-    c.v = stb_vorbis_open_memory(samples[sound].ogg.data(), (int)samples[sound].ogg.size(), &err, nullptr);
-    if (c.v) {
-        c.sound = sound; c.loops = loops; c.paused = false; c.rate = samples[sound].rate; c.nch = samples[sound].channels;
-        c.frac = 0; c.played = 0; c.bufN = c.bufPos = 0;
-        if (volume >= 0) c.vol = volume;
-    }
+    c.sound = sound; c.asked = asked; c.loops = loops; c.paused = false; c.prio = prio;
+    c.frac = 0; c.played = 0; c.waiting = true;
+    if (volume >= 0) c.vol = volume;
+    Job j = {channel, sound, c.gen};
     SDL_UnlockAudioDevice(dev);
+    if (opThread) { SDL_LockMutex(opMutex); opJobs.push_back(j); SDL_CondSignal(opCond); SDL_UnlockMutex(opMutex); }
+    else openNow(j);
 }
-void stopSound(int sound) { SDL_LockAudioDevice(dev); for (auto& c : ch) if (c.sound == sound) closeChan(c); SDL_UnlockAudioDevice(dev); }
+void switchPcMusic() {   // what is playing starts again with the other version of the track
+    struct Again { int c, asked, loops, prio; bool paused; }; std::vector<Again> again;
+    SDL_LockAudioDevice(dev);
+    for (int c = 0; c < NCH; c++) if (ch[c].busy() && (ch[c].asked >= 1000 || (hasPc[ch[c].sound] && hasAndroid[ch[c].sound]))) { again.push_back({c, ch[c].asked, ch[c].loops, ch[c].prio, ch[c].paused}); closeChan(ch[c]); }
+    SDL_UnlockAudioDevice(dev);
+    if (smpMutex) SDL_LockMutex(smpMutex);
+    for (int i = 0; i < NSOUND; i++) if (hasPc[i] && hasAndroid[i] && samples[i].pc != (plat::optPcMus != 0)) loadSample(i, plat::optPcMus != 0);
+    if (smpMutex) SDL_UnlockMutex(smpMutex);
+    for (auto& a : again) { play(a.asked, a.c, a.loops, -1, a.prio); if (a.paused) pauseChannel(a.c, true); }
+}
+void stopSound(int sound) { SDL_LockAudioDevice(dev); for (auto& c : ch) if (c.sound == sound || c.asked == sound) closeChan(c); SDL_UnlockAudioDevice(dev); }
 void stopChannel(int i) { if (i < 0 || i >= NCH) return; if (ENVC("FNAF_SNDLOG")) LOG("snd stop ch %d\n", i); SDL_LockAudioDevice(dev); closeChan(ch[i]); SDL_UnlockAudioDevice(dev); }
 void stopAll() { if (ENVC("FNAF_SNDLOG")) LOG("snd stopAll\n"); SDL_LockAudioDevice(dev); for (auto& c : ch) closeChan(c); SDL_UnlockAudioDevice(dev); }
 // FNaF World changes music with "stop all sounds": only the looping ones stop, so jingles and clicks can finish
 void stopLoops() { SDL_LockAudioDevice(dev); for (auto& c : ch) if (c.loops != 1) closeChan(c); SDL_UnlockAudioDevice(dev); }
 void setChannelVolume(int i, int v) { if (i < 0 || i >= NCH) return; ch[i].vol = std::max(0, std::min(100, v)); }
 void setMainVolume(int v) { mainVol = std::max(0, std::min(100, v)); }
-bool channelPlaying(int i) { if (i < 0 || i >= NCH) return false; return ch[i].v != nullptr && !ch[i].paused; }
-bool channelPaused(int i) { if (i < 0 || i >= NCH) return false; return ch[i].v != nullptr && ch[i].paused; }
+bool channelPlaying(int i) { if (i < 0 || i >= NCH) return false; return ch[i].busy() && !ch[i].paused; }
+bool channelPaused(int i) { if (i < 0 || i >= NCH) return false; return ch[i].busy() && ch[i].paused; }
 void pauseChannel(int i, bool p) { if (i < 0 || i >= NCH) return; ch[i].paused = p; }
 void pauseAll(bool p) { for (auto& c : ch) c.paused = p; }
 void pauseDevice(bool p) { if (dev) SDL_PauseAudioDevice(dev, p ? 1 : 0); }   // pause menu: freeze every sound as it is
 int channelPos(int i) { if (i < 0 || i >= NCH || !ch[i].v) return 0; return (int)(ch[i].played * 1000 / std::max(1, ch[i].rate)); }
 int channelSound(int i) { if (i < 0 || i >= NCH) return -1; return ch[i].sound; }
-bool soundPlaying(int s) { for (auto& c : ch) if (c.sound == s && c.v) return true; return false; }
+bool soundPlaying(int s) { for (auto& c : ch) if ((c.sound == s || c.asked == s) && c.busy()) return true; return false; }
 }  // namespace snd
 
 // ------------------------------------------------------------ input
@@ -1219,6 +1332,14 @@ static Obj* findByName(Run* rh, const std::string& n, bool vis) { return findObj
 //   L = switch party, R = hold RUN, cross = tap the middle of the screen (dialogue, "next")
 bool gWorld = false;
 static void autoBattle(Run* rh); static void statsTrack(Run* rh);
+// Freddy in Space on the PC has its own music for the second and third area and for the last boss
+static void spaceMusic(Run* rh) {
+    static int now = 0;
+    if (rh->frameIndex != 35) return;
+    if (rh->loopCount <= 2) now = 0;
+    int want = counterOf(rh, "final boss") == 1 ? 176 : counterOf(rh, "area") == 3 ? 175 : counterOf(rh, "area") == 2 ? 174 : now;
+    if (want != now) { now = want; snd::play(snd::swapSound(-1, want), 0, 0, -1); }
+}
 static void worldControls(Run* rh) {
     using namespace plat;
     statsTrack(rh);
@@ -1438,7 +1559,7 @@ static struct { bool open = false, waiting = false, waitRelease = false; int sel
 static const int BM_ROWS = plat::A_COUNT + 1;   // row 0 = preset
 static const int BM_Y0 = 100, BM_RH = 38;
 static const int OPT_FRAME = 26;
-#define PORT_VERSION (gWorld ? "1.0.3" : "1.0.3")
+#define PORT_VERSION "1.0.4"
 static bool optItemHit(float x, float y) { return x >= 544 && x < 944 && y >= 520 && y < 650; }
 static bool anyPadHeld(const plat::PadState& p) {
     return p.up || p.down || p.left || p.right || p.cross || p.circle || p.square || p.triangle || p.l1 || p.r1 || p.start || p.select;
@@ -2380,6 +2501,18 @@ static void streamSelect(Run* rh) {
 }
 static int gBackdrop = -1;   // battle background: the biggest single picture (almost 1 MB)
 // While walking around: have the party's battle pictures ready before the next battle starts
+// The first pass of a scene's events picks its background, its speaker, its text box: load those as well before the
+// scene is shown, so that everything appears together.
+static bool preloadShown(Run* rh) {
+    std::vector<int> v; size_t sum = 0;
+    auto take = [&](int h, size_t cap) { const ImgInfo* ii = h >= 0 && !gfx::ready(h) ? gfx::info(h) : nullptr; if (ii && sum + ii->sz <= cap) { sum += ii->sz; v.push_back(h); } };
+    const int W = rh->app->w, H = rh->app->h;
+    auto near = [&](Obj* o) { int a, b, c, d; rh->bbox(o, a, b, c, d); const bool fix = (o->def->oeFlags & 2048) != 0; const int x = fix ? 0 : rh->winX, y = fix ? 0 : rh->winY; return c > x - 200 && a < x + W + 200 && d > y - 200 && b < y + H + 200; };
+    for (Obj* o : rh->objects) if (!o->dead && o->visible && o->shown && near(o)) take(o->img, 16u << 20);
+    for (Obj* o : rh->objects) if (!o->dead && o->visible && o->shown && o->hasAnim && o->raAnimDirOffset && near(o)) for (int h : o->raAnimDirOffset->frames) take(h, rh->frameIndex == 5 ? 2u << 20 : 4u << 20);
+    if (v.empty()) return false;
+    gfx::preload(v); return true;
+}
 static void streamParty(Run* rh) {
     extern bool gInBattle;
     static int tick = 0;
@@ -2399,10 +2532,32 @@ static void streamParty(Run* rh) {
         if (v <= 0 || a >= (int)chr->anims->anims.size() || !chr->anims->anims[a]) continue;
         for (AnimDir* d : chr->anims->anims[a]->dirs) if (d) {
             for (int h : d->frames) if (const ImgInfo* ii = gfx::info(h)) total += ii->sz;
-            if (total > (28u << 20)) return;
+            if (total > (28u << 20)) break;
             gfx::want(d->frames.data(), (int)d->frames.size(), false);
         }
     }
+    // then what a battle shows at once: the attack buttons and the first two pictures of every effect. The rest of an
+    // effect follows while it plays.
+    static std::vector<int> ui;
+    if (ui.empty()) {
+        std::set<int> have; std::set<short> made;
+        for (auto& g : rh->fr->groups) for (auto& a : g.a) for (auto& p : a.p) if (p.code == 9) made.insert(p.cdpOi);
+        auto take = [&](int h) { if (const ImgInfo* ii = gfx::info(h)) if (ii->sz < (400u << 10) && have.insert(h).second) ui.push_back(h); };
+        for (int pass = 0; pass < 2; pass++) for (auto& kv : rh->app->ois) {
+            OIDef* d = kv.second; if (!d || d->type != 2 || !d->anims) continue;
+            const bool button = d->name == "button";
+            if (button != (pass == 0) || (!button && !made.count((short)kv.first))) continue;
+            if (d->name == "character" || d->name == "character 2" || d->name == "target" || d->name == "attack" || d->name == "foundchip") continue;
+            for (Anim* an : d->anims->anims) if (an) for (AnimDir* ad : an->dirs) if (ad) for (size_t f = 0; f < ad->frames.size() && (button || f < 2); f++) take(ad->frames[f]);
+        }
+        size_t b = 0; for (int h : ui) b += gfx::info(h)->sz;
+        LOG("battle pictures: %d, %.1f MB\n", (int)ui.size(), b / 1048576.0);
+    }
+    size_t room = gfx::cached() + total; const size_t limit = 56u << 20;
+    std::vector<int> some;
+    for (int h : ui) { if (gfx::ready(h)) continue; room += gfx::info(h)->sz; if (room > limit) break; some.push_back(h); }
+    std::sort(some.begin(), some.end(), [](int a, int b) { return gfx::info(a)->off < gfx::info(b)->off; });
+    gfx::want(some.data(), (int)some.size(), false);
 }
 
 // The PC version's screen effects (its "Perspective" objects, which the Android version left out): what the frame
@@ -2494,6 +2649,7 @@ void Run::draw() {
         for (Obj* o : byLayer[L]) {
             if (gWorld && !warps.empty() && o->def->name == "dir keypad") warpBefore((int)L + 1);   // the joystick stays straight
             if (o->dead || !o->visible || !o->shown) continue;
+            gfx::dbgName = o->def->name.c_str();
             if (ex.open && frameIndex == OPT_FRAME && L == 3) continue;   // Extra Options replaces the Options items
             if (o == persp) {
                 float fB = 150.0f / 768.0f;
@@ -2529,6 +2685,8 @@ void Run::draw() {
                             // next picture still being read: keep the last one for a moment instead of stopping the game
                             if (o->hasAnim && !gfx::ready(img) && o->drawnImg >= 0 && o->lateFrames < 20 && gfx::ready(o->drawnImg)
                                 && (frameIndex != 4 || o->drawnDir == o->raAnimDirOffset)) { gfx::want(&img, 1, true); img = o->drawnImg; o->lateFrames++; }
+                            // first appearance in a battle (an effect, a button) or in a list of icons: a few frames late is better than a stop
+                            else if ((gInBattle || frameIndex == 4 || frameIndex == 7 || frameIndex == 12) && o->hasAnim && !gfx::ready(img) && o->drawnImg < 0 && o->lateFrames < 10 && gfx::info(img) && gfx::info(img)->sz < (400u << 10)) { gfx::want(&img, 1, true); o->lateFrames++; break; }
                             else { o->drawnImg = img; o->drawnDir = o->raAnimDirOffset; o->lateFrames = 0; }   // party select: never the previous character's picture
                         }
                         gfx::image(img, x, y, o->scaleX, o->scaleY, o->angle, op, rgb, add);
@@ -2880,6 +3038,9 @@ int main(int argc, char** argv) {
     rh->startFrame(startFrame);
     pcLayout(rh);
     uint64_t last = SDL_GetTicks64();
+    const double hz = (double)SDL_GetPerformanceFrequency(), kFrame = 1000.0 / 60.0;
+    uint64_t lastPc = SDL_GetPerformanceCounter();
+    double lag = 0, real = kFrame; bool fresh = true;   // fresh: a scene has just been loaded, the time it took does not count
     int64_t simTime = 0;
     int frameMs = 1000 / std::max(1, app->frameRate);
     int maxMs = ENVC("FNAF_RUNMS") ? atoi(ENVC("FNAF_RUNMS")) : -1;
@@ -2889,7 +3050,15 @@ int main(int argc, char** argv) {
         if (plat::quitRequested()) break;
         int64_t dt;
         if (headless) dt = frameMs;
-        else { uint64_t now = SDL_GetTicks64(); dt = (int64_t)(now - last); last = now; if (dt > 100) dt = 100; if (dt < 1) dt = 1; }
+        else {
+            if (gWorld && !fresh) {   // never faster than 60: after a slow frame the console can show the next ones back to back
+                double gone = (SDL_GetPerformanceCounter() - lastPc) * 1000.0 / hz;
+                if (gone < kFrame - 1.5) SDL_Delay((Uint32)(kFrame - 0.5 - gone));
+            }
+            uint64_t pc = SDL_GetPerformanceCounter(); real = std::min(100.0, (pc - lastPc) * 1000.0 / hz); lastPc = pc;
+            if (fresh) { real = kFrame; lag = 0; fresh = false; }
+            uint64_t now = SDL_GetTicks64(); dt = (int64_t)(now - last); last = now; if (dt > 100) dt = 100; if (dt < 1) dt = 1;
+        }
         simTime += dt;
         bool shot = false; std::string shotName;
         if (scr) { plat::prevPad = plat::pad_; plat::scriptStep(simTime, shot, shotName); if (plat::scriptGoto >= 0) { rh->nextFrame = plat::scriptGoto; plat::scriptGoto = -1; }
@@ -2900,7 +3069,7 @@ int main(int argc, char** argv) {
             bool over = pcSceneRun(app, dt);
             if (shot && shotName != "DUMP") gfx::screenshot(shotName.c_str());
             if (maxMs >= 0 && simTime >= maxMs) break;
-            if (over) { plat::blockInput(); gfx::streamClear(); LOG("-> frame %d\n", pcs.next); rh->startFrame(pcs.next); pcLayout(rh); }
+            if (over) { plat::blockInput(); gfx::streamClear(); LOG("-> frame %d\n", pcs.next); rh->startFrame(pcs.next); pcLayout(rh); fresh = true; }
             continue;
         }
         if (vitaMenu(rh) || pauseMenu(rh)) {   // paused: draw the frozen game and the menu, nothing steps
@@ -2918,12 +3087,12 @@ int main(int argc, char** argv) {
         // FNaF World runs its logic once per 60 Hz frame. When the Vita cannot draw every frame, run the missed
         // logic frames without drawing them (at most 2 extra), so the game keeps its real speed instead of slow motion.
         int steps = 1;
-        static int64_t lag = 0;
         if (gWorld && !headless && plat::optSkip) {
-            lag += dt - frameMs;
-            if (lag < 0) lag = 0;
-            while (lag >= frameMs && steps < 3) { steps++; lag -= frameMs; }
-            if (lag > frameMs * 3) lag = 0;
+            // only a frame that was really missed gets an extra step; small differences between the clock and the screen fade out
+            lag += real - kFrame;
+            if (fabs(real - kFrame) < 2) lag *= 0.9;
+            lag = std::max(-kFrame, std::min(lag, kFrame * 3));
+            while (lag >= kFrame * 0.9 && steps < 3) { steps++; lag -= kFrame; }
             dt = frameMs;
         } else if (gWorld && !headless) { lag = 0; dt = frameMs; }
         extern bool gInBattle;
@@ -2935,6 +3104,7 @@ int main(int argc, char** argv) {
             rh->timerDelta = dt; rh->timer += dt; gfx::gRunTimer = (int)rh->timer;
             if (headless && !ENVC("FNAF_AUDIO")) snd::advance((int)dt);
             rh->step();
+            if (gWorld) spaceMusic(rh);
             if (rh->nextFrame >= 0 || rh->quit) break;
         }
         uint64_t pf1 = SDL_GetPerformanceCounter();
@@ -2950,11 +3120,13 @@ int main(int argc, char** argv) {
             if (pcSceneBegin(rh->frameIndex, nf)) continue;
             rh->startFrame(nf);
             pcLayout(rh);
+            fresh = true;
         }
+        if (gWorld && rh->loopCount == 1 && preloadShown(rh)) fresh = true;
         gfx::pump(12u << 20);
         if (gWorld) { streamParty(rh); streamSelect(rh); gfx::streamPump(640u << 10); }
         uint64_t pf2 = SDL_GetPerformanceCounter();
-        if (headless && ENVC("FNAF_STREAM")) SDL_Delay(8);   // test: give the background loader time, as on the console
+        if (headless && ENVC("FNAF_STREAM")) SDL_Delay(ENVC("FNAF_SLOWIO") ? 13 : 8);   // test: give the background loader time, as on the console
         if (!ENVC("FNAF_NODRAW") || shot) rh->draw();   // test: logic only, except for screenshots
         { static bool perf = ENVC("FNAF_PERF") != nullptr; static double sStep = 0, sDraw = 0; static int nPerf = 0;
           if (perf) { double f = 1000.0 / SDL_GetPerformanceFrequency(); sStep += (pf1 - pf0) * f; sDraw += (SDL_GetPerformanceCounter() - pf2) * f;

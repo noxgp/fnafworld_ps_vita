@@ -156,8 +156,11 @@ def build_pak(d, img_pos, kyso, out, extra=()):
     return len(entries), off
 
 
-# the PC-only scenes: noise of the intro, the two voice lines of the last ending
-SCENE_SOUNDS = (150, 286, 288)
+# sounds only the PC version has: the noise of the intro and two voice lines of the last ending; music of the glitched
+# worlds, the bosses and Freddy in Space, its guns, voice lines of Foxy Fighters, noises of the Chipper scene
+SCENE_SOUNDS = (150, 286, 288, 95, 110, 113, 115, 117, 124, 160, 162, 163, 164, 165, 166, 174, 175, 176, 177, 178,
+                179, 180, 181, 182, 183, 184, 185, 204, 206, 211, 212, 275)
+RENUMBER = {123: 319}   # a different sound has this number in the Android version
 
 
 def pc_music(exe_path, snd_dir):
@@ -175,8 +178,8 @@ def pc_music(exe_path, snd_dir):
     n = 0
     for h, data in pcanim.Exe(exe_path).sounds().items():
         old_file = os.path.join(snd_dir, 's%04d.ogg' % (h - 1))
-        dst = os.path.join(snd_dir, 'p%04d.ogg' % (h - 1))
-        scene = h - 1 in SCENE_SOUNDS
+        dst = os.path.join(snd_dir, 'p%04d.ogg' % RENUMBER.get(h - 1, h - 1))
+        scene = h - 1 in SCENE_SOUNDS or h - 1 in RENUMBER
         ext = {b'RIFF': '.wav', b'OggS': '.ogg'}.get(data[:4])
         if data[:3] == b'ID3' or (len(data) > 1 and data[0] == 0xFF and data[1] & 0xE0 == 0xE0):
             ext = '.mp3'

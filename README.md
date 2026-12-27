@@ -6,7 +6,7 @@ This is not an emulator. It is a Clickteam Fusion runtime written from scratch i
 
 **This repository contains no game files.** You need your own legally obtained copy of the FNaF World Android APK (and, optionally, the PC version for its extra animations).
 
-## Features (v1.0.3)
+## Features (v1.0.4)
 
 - Full game: overworld, battles, chips, bytes, shops, party select, dungeons
 - 60 fps, stretched to the full Vita screen
@@ -28,7 +28,7 @@ On the NEW GAME / CONTINUE screen (□) and in the pause menu:
 | PC ANIMATIONS * | The PC version's extra animation frames |
 | PC EFFECTS | Tilted map, warped glitched world, tunnels, foxy.exe and Freddy in Space |
 | PC DIALOGUE * | The PC version's lines for 8-bit Fredbear and the endings |
-| PC MUSIC * | Full-length music instead of the short Android cuts |
+| PC MUSIC * | Full-length music instead of the short Android cuts, and the tracks, voice lines and gun sounds Android left out |
 | PC PLATFORMS | The four extra platforms in Rainbow Adventure |
 | JOYSTICK | On-screen joystick; off puts PARTY / CHIPS / BYTES / SAVE bottom-left, as on the PC |
 | SHOW FPS | FPS counter in the corner |
@@ -71,7 +71,7 @@ You need a Vita with HENkaku/Ensō and VitaShell, Python 3 on a computer (Window
 
 In short:
 
-1. From the [Releases](../../releases) page download **`FNaFWorld_Vita.vpk`** and **`FNaFWorld_Vita_v1.0.3_DataTool.zip`**.
+1. From the [Releases](../../releases) page download **`FNaFWorld_Vita.vpk`** and **`FNaFWorld_Vita_v1.0.4_DataTool.zip`**.
 2. Unzip the DataTool and put into its folder:
    - `FNaFWorld_Vita.vpk`
    - your FNaF World Android APK

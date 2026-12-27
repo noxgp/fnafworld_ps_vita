@@ -280,6 +280,49 @@ static bool isTriggerCode(int code) {
 #ifndef CODE
 #define CODE(lo, hi) ((int)(((uint32_t)(uint16_t)(short)(hi) << 16) | (uint16_t)(short)(lo)))
 #endif
+// Music, voice lines and effects that the Android version replaced with another sound or dropped (it is the smaller
+// download): the maps of the glitched worlds, the boss theme, four lines of Foxy Fighters, the guns of In Space...
+// The events get numbers that play the PC sound when PC MUSIC is on and the PC files are installed.
+static void addOiImages(App* app, short oi, std::set<int>& imgs);
+static void pcSounds(App* app, int index, std::vector<Group>& G) {
+    auto cond = [&](const Group& g, const char* name, int value, int cmp) {
+        for (auto& c : g.c) { int v; OIDef* d = c.type() == 7 ? app->oi(c.oi) : nullptr;
+            if (d && d->name == name && c.p.size() == 1 && Run::constant(c.p[0], v) && v == value && c.p[0].exp.cmp == cmp) return true; }
+        return false;
+    };
+    int n = 0;
+    auto swap = [&](Group& g, int from, int to) {
+        for (auto& a : g.a) if ((a.code == CODE(-2, 11) || a.code == CODE(-2, 12)) && !a.p.empty() && a.p[0].s1 == from) { a.p[0].s1 = (short)snd::swapSound(from, to); n++; }
+        for (auto& c : g.c) if (c.code == CODE(-2, -1) && !c.p.empty() && !c.p[0].hasExp && c.p[0].s1 == from) c.p[0].s1 = (short)snd::swapSound(from, to);
+    };
+    auto add = [&](Group& g, int sound, int channel) {
+        Evt e; e.code = CODE(-2, 900); e.oi = -1; e.np = 1; e.p.resize(1); e.p[0].s1 = (short)snd::swapSound(-1, sound); e.p[0].s2 = (short)(channel - 1); g.a.push_back(e); n++;
+    };
+    for (auto& g : G) {
+        if (index == 5) {
+            if (cond(g, "area", 14, 0) || cond(g, "area", 17, 0)) swap(g, 108, 110);
+            else if (cond(g, "area", 20, 0)) swap(g, 93, 113);
+            else if (cond(g, "area", 23, 0)) swap(g, 0, 115);
+            else if (cond(g, "area", 50, 0)) swap(g, 108, 275);
+            else if (cond(g, "boss", 0, 5)) swap(g, 112, 117);
+            else if (cond(g, "what attack effect", 1, 0)) swap(g, 82, 95);
+        } else if (index == 10) swap(g, 120, 319);   // PC sound 123; that number is a short blip on Android
+        else if (index == 11) swap(g, 120, 124);
+        else if (index == 34) swap(g, 31, 175);
+        else if (index == 32) {
+            static const int line[][2] = {{5, 204}, {7, 206}, {32, 211}, {50, 212}};
+            for (auto& l : line) if (cond(g, "comm", l[0], 0)) swap(g, 123, l[1]);
+        } else if (index == 31) {
+            static const int s[][2] = {{160, 3}, {162, 4}, {163, 5}, {164, 5}, {165, 6}, {166, 7}};
+            for (int k = 0; k < 6; k++) if (cond(g, "play", k + 1, 0)) add(g, s[k][0], s[k][1]);
+        } else if (index == 35) {
+            bool timer = false; for (auto& c : g.c) if (c.code == CODE(-4, -8)) timer = true;
+            if (timer) for (int k = 0; k < 10; k++) if (cond(g, "gun power", k, 0)) add(g, std::min(177 + k, 185), 2);
+        }
+    }
+    if (n) LOG("PC sounds: %d events\n", n);
+}
+
 void Run::startFrame(int index) {
     LOG("== start frame %d\n", index);
     frameIndex = index;
@@ -318,7 +361,7 @@ void Run::startFrame(int index) {
             if (x && area) { g.a.clear(); LOG("world 1 start patch: ok\n"); break; }
         }
     }
-    if (gWorld) { extern void applyPcText(int, std::vector<Group>&); applyPcText(index, G); }
+    if (gWorld) { extern void applyPcText(int, std::vector<Group>&); applyPcText(index, G); pcSounds(app, index, G); }
     fireGroups.clear();
     if (gWorld && index == 35) for (int k = 0; k < (int)G.size(); k++) {
         bool timer = false, shot = false;
@@ -446,29 +489,6 @@ void Run::startFrame(int index) {
         // "mute voices" and its box: the Android version keeps them below the screen
         for (Obj* o : objects) { if (o->def->name == "Active 11" && o->y > 500) { o->x = 38; o->y = 466; } if (o->def->name == "Active 12" && o->y > 500) { o->x = 13; o->y = 467; } }
     }
-    {
-        std::vector<int> imgs; collectFrameImages(imgs);
-        if (gWorld) {   // FNaF World frames list far more pictures than fit in video memory: load what is on screen first
-            std::vector<int> first; std::set<int> seen;
-            for (auto& b : backdrops) if (b.img >= 0 && seen.insert(b.img).second) first.push_back(b.img);
-            for (Obj* o : objects) if (o->img >= 0 && seen.insert(o->img).second) first.push_back(o->img);
-            imgs.swap(first);   // only what is on screen now: the rest loads as it appears (shorter black screens)
-        }
-        gfx::preload(imgs);
-        // small screens (minigames, shops, foxy.exe): the background loader reads all their pictures ahead, so nothing
-        // appears late or stops the game when it is first shown
-        if (gWorld && index != 5) {
-            std::vector<int> all; collectFrameImages(all); size_t total = 0;
-            for (int h : all) if (const ImgInfo* ii = gfx::info(h)) total += ii->sz;
-            if (total < (48u << 20)) gfx::want(all.data(), (int)all.size(), false);
-        }
-        // night intro screens: stream the office textures in the background
-        if ((index == 2 || index == 7) && (int)app->frameOffsets.size() > 3) {
-            FrameDef nf; app->loadFrame(3, nf);
-            std::vector<int> next; collectFrameImagesOf(nf, next);
-            gfx::prefetchAsync(next);
-        }
-    }
     backdrops.clear();
     if (ENVC("FNAF_BKDLOG")) { std::map<int,int> tc; for (auto& lo : fr->los) { OIDef* d = app->oi(lo.oiHandle); tc[d ? d->type : -99]++; } for (auto& t : tc) LOG("los type %d x%d\n", t.first, t.second); }
     for (auto& lo : fr->los) {
@@ -487,6 +507,44 @@ void Run::startFrame(int index) {
         if (b.alpha <= 0) continue;
         if (ENVC("FNAF_BKDLOG")) LOG("bkd %s type=%d obst=%d pos=%d,%d size=%dx%d L%d img=%d\n", d->name.c_str(), d->type, d->obstacle, b.x, b.y, b.w, b.h, b.layer, b.img);
         backdrops.push_back(b);
+    }
+    {
+        std::vector<int> imgs; collectFrameImages(imgs);
+        if (gWorld) {   // FNaF World frames list far more pictures than fit in video memory: load what is on screen first
+            std::vector<int> first; std::set<int> seen;
+            auto take = [&](int h) { if (h >= 0 && seen.insert(h).second) first.push_back(h); };
+            for (auto& b : backdrops) take(b.img);
+            for (Obj* o : objects) take(o->img);
+            for (Obj* o : objects) if (o->type == 7 && o->visible) for (int h : o->def->cframes) take(h);   // digits
+            if (index != 5) {   // small scenes: the animations that start right away as well (a text box that opens), then whatever fits
+                size_t sum = 0; for (int h : first) if (const ImgInfo* ii = gfx::info(h)) sum += ii->sz;
+                auto more = [&](const std::vector<int>& v, size_t cap) {
+                    size_t b = 0; for (int h : v) if (!seen.count(h)) if (const ImgInfo* ii = gfx::info(h)) b += ii->sz;
+                    if (sum + b <= cap) { sum += b; for (int h : v) take(h); }
+                };
+                for (Obj* o : objects) if (o->hasAnim && o->visible && o->shown && o->raAnimDirOffset) more(o->raAnimDirOffset->frames, 8u << 20);
+                std::map<size_t, std::vector<std::vector<int>>> rest;   // smallest objects first
+                std::set<short> ois; for (auto& lo : fr->los) ois.insert(lo.oiHandle);
+                for (auto& g : fr->groups) for (auto& a : g.a) for (auto& p : a.p) if (p.code == 9) ois.insert(p.cdpOi);
+                for (short oi : ois) { std::set<int> one; addOiImages(app, oi, one); size_t b = 0; for (int h : one) if (const ImgInfo* ii = gfx::info(h)) b += ii->sz; if (b) rest[b].emplace_back(one.begin(), one.end()); }
+                for (auto& r : rest) for (auto& v : r.second) more(v, 6u << 20);
+            }
+            imgs.swap(first);   // the rest loads in the background or as it appears (shorter black screens)
+        }
+        gfx::preload(imgs);
+        // small screens (minigames, shops, foxy.exe): the background loader reads all their pictures ahead, so nothing
+        // appears late or stops the game when it is first shown
+        if (gWorld && index != 5) {
+            std::vector<int> all; collectFrameImages(all); size_t total = 0;
+            for (int h : all) if (const ImgInfo* ii = gfx::info(h)) total += ii->sz;
+            if (total < (48u << 20)) gfx::want(all.data(), (int)all.size(), false);
+        }
+        // night intro screens: stream the office textures in the background
+        if ((index == 2 || index == 7) && (int)app->frameOffsets.size() > 3) {
+            FrameDef nf; app->loadFrame(3, nf);
+            std::vector<int> next; collectFrameImagesOf(nf, next);
+            gfx::prefetchAsync(next);
+        }
     }
     nextFrame = -1;
     if (gWorld) buildQuick(); else { quick.clear(); quickAt.clear(); }
@@ -534,6 +592,14 @@ void Run::collectFrameImagesOf(FrameDef& fr_, std::vector<int>& out) {
     }
     for (auto& g : fr->groups) for (auto& a : g.a) for (auto& p : a.p) if (p.code == 9) addOiImages(app, p.cdpOi, imgs);
     out.assign(imgs.begin(), imgs.end());
+    if (ENVC("FNAF_SIZES")) {
+        std::map<std::string, std::pair<int,size_t>> by; std::set<short> ois; size_t tot = 0; for (int h : out) if (auto* ii = gfx::info(h)) tot += ii->sz;
+        for (auto& lo : fr->los) ois.insert(lo.oiHandle);
+        for (auto& g : fr->groups) for (auto& a : g.a) for (auto& p : a.p) if (p.code == 9) ois.insert(p.cdpOi);
+        for (short oi : ois) { std::set<int> one; addOiImages(app, oi, one); auto& e = by[app->oi(oi) ? app->oi(oi)->name : "?"]; for (int h : one) if (auto* ii = gfx::info(h)) { e.first++; e.second += ii->sz; } }
+        LOG("SIZES total %d %.1fMB\n", (int)out.size(), tot / 1048576.0);
+        for (auto& e : by) if (e.second.second > 20000) LOG("SIZE %7.1fKB n=%d %s\n", e.second.second / 1024.0, e.second.first, e.first.c_str());
+    }
 }
 
 void Run::saveGlobals() {

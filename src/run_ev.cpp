@@ -196,6 +196,7 @@ bool Run::evalCond(Evt& c, bool first) {
                 int mx = mouseX, my = mouseY;
                 const bool any = gWorld;   // FNaF World: hidden touch areas still count
                 return pick(c.p[0].oi, neg, [&](Obj* o) { if (any && plat::gPadArrows && padArrow(o->def->name)) return true;
+                    if (any && plat::gPadArrows && !mouseDown) return false;   // the d-pad is not a finger: the last touch (RUN...) must not count as held
                     return (any || (o->visible && o->shown && layerOn(o))) && pointIn(o, mx, my); });
             }
             case CODE(-6, -5): return R(clickCount > 0 && (c.p[0].s1 & 0xFF) == 0);
@@ -442,8 +443,10 @@ void Run::execAction(Evt& a) {
             case CODE(-1, 43): childPending = true; childParam = &a.p[0]; return;
             case CODE(-2, 0): { snd::play(a.p[0].s1, -1, 1, 100); return; }
             case CODE(-2, 1): if (app->name.find("World") != std::string::npos) snd::stopLoops(); else snd::stopAll(); return;
-            case CODE(-2, 11): { int ch = evalInt(a.p[1]) - 1; snd::play(a.p[0].s1, ch, 1, -1); return; }
-            case CODE(-2, 12): { int ch = evalInt(a.p[1]) - 1; int loops = evalInt(a.p[2]); snd::play(a.p[0].s1, ch, loops, -1); return; }
+            case CODE(-2, 900): snd::play(a.p[0].s1, a.p[0].s2, 1, -1); return;   // added by the port: sound, channel
+            // bit 0 of the sound's flags: uninterruptible
+            case CODE(-2, 11): { int ch = evalInt(a.p[1]) - 1; snd::play(a.p[0].s1, ch, 1, -1, gWorld ? (a.p[0].s2 & 1) : -1); return; }
+            case CODE(-2, 12): { int ch = evalInt(a.p[1]) - 1; int loops = evalInt(a.p[2]); snd::play(a.p[0].s1, ch, loops, -1, gWorld ? (a.p[0].s2 & 1) : -1); return; }
             case CODE(-2, 13): snd::stopChannel(evalInt(a.p[0]) - 1); return;
             case CODE(-2, 14): snd::pauseChannel(evalInt(a.p[0]) - 1, true); return;
             case CODE(-2, 15): snd::pauseChannel(evalInt(a.p[0]) - 1, false); return;

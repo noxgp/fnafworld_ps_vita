@@ -44,7 +44,8 @@ bool streamIdle(); void streamPump(size_t maxBytes); void streamClear();
 namespace snd {
 bool init();
 void shutdown();
-void play(int sound, int channel, int loops, int volume);   // channel -1 = any, loops 0 = infinite
+int swapSound(int android, int pc);   // number for "the PC sound if PC MUSIC is on and its file is there, else the Android one (-1: none)"
+void play(int sound, int channel, int loops, int volume, int prio = -1);   // channel -1 = any, loops 0 = infinite
 void stopSound(int sound);
 void stopChannel(int ch);
 void stopAll();

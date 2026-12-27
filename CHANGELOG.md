@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.0.4
+
+- Fewer stutters when something appears for the first time: attack buttons and effects are read before a battle needs them, sounds and music open in the background
+- Fredbear, the shops, DeeDee and the other small scenes load their background, speaker and text box first, then show everything together
+- Frame rate never goes above 60, and a slow frame is no longer followed by a burst of quick ones
+- After running from a battle, the D-pad no longer counts as holding RUN in the next one
+- Chica's Magic Rainbow: her line after turning the voices off is heard to its end
+- Music and sounds the Android version replaced or left out (data tool with the PC `.exe`, PC MUSIC on): the maps of the glitched worlds, their battle and boss themes, all areas and the last boss of Freddy in Space, its guns, four voice lines of Foxy Fighters, the noises of the Chipper scene
+- Long music tracks stay on the memory card until they are played (less memory used)
+
 ## v1.0.3
 
 - Much faster battles: the game logic does the same work about 7 times quicker (with several Munchies on screen, about 9 times)
