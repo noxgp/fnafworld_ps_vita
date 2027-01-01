@@ -513,19 +513,30 @@ void warp(int effect, int dir, float zoom, int waves, int pdir) {
     SDL_SetRenderTarget(ren, rt[dst]);
     SDL_RenderSetScale(ren, 1, 1);
     SDL_SetTextureBlendMode(rt[src], SDL_BLENDMODE_NONE);
-    const int strip = 4, len = dir ? SH : VW, across = dir ? VW : SH;
+    SDL_SetTextureScaleMode(rt[src], SDL_ScaleModeLinear);
+    const int len = dir ? SH : VW, across = dir ? VW : SH;
     const float D = dir ? (float)AW : (float)AH;   // the size that is stretched, in game pixels
-    for (int p = 0; p < len; p += strip) {
-        float t = (p + strip * 0.5f) / len, m = 1;
+    const float tw = (float)SW, th = (float)SH;
+    // one mesh: neighbouring strips share their edge, so the picture bends without steps
+    const int N = 160;
+    static std::vector<SDL_Vertex> vx; static std::vector<int> ix; vx.resize((N + 1) * 2); ix.clear();
+    for (int k = 0; k <= N; k++) {
+        const float t = (float)k / N, p = t * len; float m = 1;
         if (effect == 0) m = D / std::max(1.0f, sinf(t * 3.14159f) * zoom + D - zoom);
         else if (effect == 1) m = 1 + zoom / D * (pdir ? 1 - t : t);
         else m = (sinf(t * waves * 6.28318f) * zoom + D + zoom) / D;
         m = std::min(m, 12.0f);
-        float size = across * m, at = (across - size) * 0.5f;
-        SDL_Rect s = dir ? SDL_Rect{0, p, VW, strip} : SDL_Rect{p, 0, strip, SH};
-        SDL_FRect d = dir ? SDL_FRect{at, (float)p, size, (float)strip} : SDL_FRect{(float)p, at, (float)strip, size};
-        SDL_RenderCopyF(ren, rt[src], &s, &d);
+        // the part of the source that fills the screen across: corners stay inside it, so wide quads keep their proportions
+        const float half = 0.5f / m, a0 = (0.5f - half) * across, a1 = (0.5f + half) * across;
+        for (int e = 0; e < 2; e++) {
+            SDL_Vertex& v = vx[k * 2 + e]; const float s = e ? a1 : a0, d = e ? (float)across : 0;
+            v.color = {255, 255, 255, 255};
+            v.position = dir ? SDL_FPoint{d, p} : SDL_FPoint{p, d};
+            v.tex_coord = dir ? SDL_FPoint{s / tw, p / th} : SDL_FPoint{p / tw, s / th};
+        }
+        if (k) { const int q = k * 2; for (int i : {q - 2, q - 1, q, q - 1, q + 1, q}) ix.push_back(i); }
     }
+    SDL_RenderGeometry(ren, rt[src], vx.data(), (int)vx.size(), ix.data(), (int)ix.size());
     SDL_RenderSetScale(ren, scx, scy);
     rtCur = dst;
 }
@@ -536,7 +547,7 @@ void imageSnap(int h, float x, float y, int opacity, bool additive) {
     float x0 = roundf((x - ii->hx) * scx) / scx, y0 = roundf((y - ii->hy) * scy) / scy;
     if (x - ii->hx > AW || y - ii->hy > AH || x - ii->hx + ii->w < 0 || y - ii->hy + ii->h < 0) return;
     float x1 = roundf((x - ii->hx + ii->w) * scx) / scx, y1 = roundf((y - ii->hy + ii->h) * scy) / scy;
-    SDL_Rect s = {0, 0, ii->tw, ii->th}; SDL_FRect d = {x0, y0, x1 - x0, y1 - y0};
+    SDL_Rect s = {0, 0, ii->tw, ii->th}; SDL_FRect d = {x0 + 0.01f, y0 + 0.01f, x1 - x0 + 0.02f, y1 - y0 + 0.02f};
     SDL_SetTextureAlphaMod(t, (Uint8)std::min(255, opacity)); SDL_SetTextureColorMod(t, 255, 255, 255);
     SDL_SetTextureBlendMode(t, additive ? SDL_BLENDMODE_ADD : (ii->tf == 3 && opacity >= 255) ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND);
     SDL_RenderCopyF(ren, t, &s, &d);
@@ -1091,7 +1102,13 @@ bool quitRequested() { return quitReq; }
 void vibrate(int ms) { if (pad && ms > 0) SDL_GameControllerRumble(pad, 0xC000, 0xC000, (Uint32)std::min(ms, 2000)); }   // PS TV controllers; no motor on the handheld
 
 std::map<int, std::pair<float, float>> lastPos;
+struct Box { float x0, y0, x1, y1; };
+static std::vector<Box> deadZones, liveZones;   // hidden joystick: fingers do not reach it, except through what is drawn there
 static void touchDown(int id, float x, float y) {
+    if (id >= 0) {
+        auto in = [&](const std::vector<Box>& v) { for (auto& b : v) if (x >= b.x0 && x < b.x1 && y >= b.y0 && y < b.y1) return true; return false; };
+        if (in(deadZones) && !in(liveZones)) return;
+    }
     for (auto& t : tch) if (t.id == id) return;
     lastPos[id] = {x, y};
     tch.push_back({id, x, y, true}); newT.push_back(id);
@@ -1306,6 +1323,7 @@ static int nearestCam(Run* rh, const std::vector<Obj*>& cams, int cur, int dx, i
 //   cam 8: secret -> BB poster;  cam 3: hold R + secret -> Marionette poster
 //   night 3: hold L + secret -> the shadow cupcake on the current camera (cams 2, 3, 4, 6)
 //   night 2, cam 7: hold secret + diagonal -> arcade buttons (up-left, down-left, up-right, down-right)
+bool pcClockEnding(); static void applyPcClock(App* app);
 static int counterOf(Run* rh, const char* name) { Obj* o = findObj(rh, name, false); return o ? o->cval.getInt() : 0; }
 static void objFrameCenter(Run* rh, Obj* o, float& x, float& y) { int a, b, c, d; rh->bbox(o, a, b, c, d); x = (a + c) / 2.f; y = (b + d) / 2.f; }
 // tap an object by its position in the frame; if it is off screen, scroll there first (office only)
@@ -1339,6 +1357,43 @@ static void spaceMusic(Run* rh) {
     if (rh->loopCount <= 2) now = 0;
     int want = counterOf(rh, "final boss") == 1 ? 176 : counterOf(rh, "area") == 3 ? 175 : counterOf(rh, "area") == 2 ? 174 : now;
     if (want != now) { now = want; snd::play(snd::swapSound(-1, want), 0, 0, -1); }
+}
+// A few things the events cannot do, once per logic step
+static void worldFixes(Run* rh) {
+    using namespace plat;
+    deadZones.clear(); liveZones.clear();
+    if (optHideStick) for (Obj* o : rh->objects) if (!o->dead && o->type == 2 && o->visible && o->shown) {
+        const bool stick = isStickPart(o) || o->def->name == "map button";
+        if (!stick && o->def->name != "party" && o->def->name != "chips" && o->def->name != "chips 2" && o->def->name != "save") continue;
+        int a, b, c, d; rh->bbox(o, a, b, c, d); const bool fix = (o->def->oeFlags & 2048) != 0; const float ox = (float)rh->winX, oy = (float)rh->winY; (void)fix;
+        (stick ? deadZones : liveZones).push_back({a - ox, b - oy, c - ox, d - oy});
+    }
+    if (rh->frameIndex == 5) {
+        static int held = 0;
+        const int stage = counterOf(rh, "victory stage");
+        gBattleOn = stage < 2;
+        gHoldVictory = false;
+        if (stage == 1 && counterOf(rh, "battle") > 0 && !findObj(rh, "target", false)) {
+            Obj* m = findObj(rh, "mimic", false); Value* mv = m ? rh->objValue(m, 4) : nullptr;
+            if ((findObj(rh, "attack", false) || (mv && mv->getInt() > 0)) && ++held < 480) gHoldVictory = true;   // 8 seconds at most
+        } else held = 0;
+        // Eye Beam: shots leave in one of 32 directions; bring them onto the enemy they were aimed at
+        for (short oi : rh->named("lazer")) if (OIL* l = rh->getOil(oi)) for (Obj* o : l->objs) {
+            if (o->dead) continue;
+            Obj* best = nullptr; int bd = 1 << 30;
+            for (short ti : rh->named("target")) if (OIL* tl = rh->getOil(ti)) for (Obj* t : tl->objs) if (!t->dead) { const int dy = abs(t->y - 70 - o->y), dx = t->x - o->x; if (abs(dx) > 20 && dy < bd) { bd = dy; best = t; } }
+            if (best && bd > 2) { const int dx = std::max(1, abs(best->x - o->x)), want = best->y - 70 - o->y; o->y += std::max(-12, std::min(12, want * 24 / std::max(24, dx))); }
+        }
+    }
+    // the Old Man's lake: left and right, pressed again and again at the shore, push Freddy into the water (the PC's secret)
+    if (rh->frameIndex == 15) {
+        const int l = pad_.left && !prevPad.left, r = pad_.right && !prevPad.right;
+        Obj* c = findObj(rh, "center", false); Obj* shore = findObj(rh, "Active 2", false);
+        bool tap = l || r;
+        if (!tap && mouseClicked()) for (const char* n : {"button left", "button right"}) if (Obj* b = findObj(rh, n, false)) { int x0, y0, x1, y1; rh->bbox(b, x0, y0, x1, y1); if (mouseX() >= x0 && mouseX() < x1 && mouseY() >= y0 && mouseY() < y1) tap = true; }
+        if (tap && c && shore && rh->collide(c, shore)) c->y += 1;
+    }
+    if (rh->frameIndex == 28 && rh->loopCount == 1 && pcClockEnding()) snd::play(150, 1, 0, 100);
 }
 static void worldControls(Run* rh) {
     using namespace plat;
@@ -2249,6 +2304,7 @@ static bool vitaMenu(Run* rh) {
             *v = v == &optPcIntro ? (*v + 1) % 3 : !*v; saveBindings();
             if (v == &optPcAnim) switchPcAnims(rh);
             if (v == &optHideStick) pcLayout(rh);
+            if (v == &optPcEnd) applyPcClock(rh->app);
             if (v == &optPcMus) snd::switchPcMusic();
         }
     }
@@ -2404,6 +2460,7 @@ static void drawVitaUI(Run* rh) {
 // Map screen without the on-screen joystick: PARTY / CHIPS / BYTES / SAVE go to the bottom-left corner, as on the PC
 static void pcLayout(Run* rh) {
     if (!gWorld || rh->frameIndex != 5) return;
+    if (Obj* in = findObj(rh, "in", false)) { in->x = 2087; in->y = 707; }   // the house's door: outside the map on Android
     static const struct { const char* n; int ax, ay, px, py; } M[] = {{"party", 313, 24, 68, 455}, {"chips", 428, 24, 183, 455}, {"chips 2", 542, 24, 297, 455}, {"save", 657, 24, 412, 455}};
     for (auto& m : M) for (Obj* o : rh->objects) if (o->type == 2 && !o->dead && o->def->name == m.n) { o->x = plat::optHideStick ? m.px : m.ax; o->y = plat::optHideStick ? m.py : m.ay; }
 }
@@ -2563,6 +2620,13 @@ static void streamParty(Run* rh) {
 // The PC version's screen effects (its "Perspective" objects, which the Android version left out): what the frame
 // shows now, and the layer before which each one is applied
 struct Warp { int layer, effect, dir; float zoom; int waves, pdir; };
+// how far an object's "bars" transition is, 0..1 (1: over, or it has none)
+static float fadeInOf(Obj* o) {
+    if (!gWorld || !o->def->fadeInMs) return 1;
+    if (!o->bornT) o->bornT = (int64_t)gfx::gRunTimer + 1;
+    const int64_t t = (int64_t)gfx::gRunTimer + 1 - o->bornT;
+    return t < 0 || t >= o->def->fadeInMs ? 1.0f : (float)t / o->def->fadeInMs;
+}
 static std::vector<Warp> pcWarps(Run* rh) {
     std::vector<Warp> w; if (!gWorld || !plat::optPcFx) return w;
     auto val = [&](const char* n, int k, double def) { Obj* o = findObj(rh, n, false); Value* v = o ? rh->objValue(o, k) : nullptr; return v ? v->getDouble() : def; };
@@ -2614,11 +2678,24 @@ void Run::draw() {
     std::stable_sort(sorted.begin(), sorted.end(), [](Obj* a, Obj* b) { return a->z < b->z; });
     std::vector<std::vector<Obj*>> byLayer(std::max<size_t>(fr->layers.size(), 1) + 16);   // one pass instead of one per layer
     for (Obj* o : sorted) if (o->layer >= 0 && o->layer < (int)byLayer.size()) byLayer[o->layer].push_back(o);
+    // a battle's background covers the whole map: nothing under it has to be drawn
+    int firstLayer = 0; size_t firstObj = 0;
+    extern bool gInBattle;
+    if (gWorld && frameIndex == 5 && gInBattle && warps.empty())
+        for (int L = (int)fr->layers.size() - 1; L >= 0 && !firstObj && !firstLayer; L--)
+            for (size_t k = byLayer[L].size(); k-- > 0;) {
+                Obj* o = byLayer[L][k];
+                if (o->type != 2 || o->dead || !o->visible || !o->shown || o->img < 0 || o->blend || o->angle != 0 || (o->ink & 0xFF) == 9 || fadeInOf(o) < 1 || (L < (int)layerVisible.size() && !layerVisible[L])) continue;
+                const ImgInfo* ii = gfx::info(o->img); if (!ii || ii->tf != 3 || ii->w < app->w || ii->h < app->h || o->scaleX != 1 || o->scaleY != 1) continue;
+                const bool fix = (o->def->oeFlags & 2048) != 0; const int x0 = o->x - ii->hx - (fix ? 0 : winX), y0 = o->y - ii->hy - (fix ? 0 : winY);
+                if (x0 <= 0 && y0 <= 0 && x0 + ii->w >= app->w && y0 + ii->h >= app->h && gfx::ready(o->img + fxOf(o))) { firstLayer = L; firstObj = k; break; }
+            }
+    if (ENVC("FNAF_OCCLOG")) { static int c = 0; if (c++ % 60 == 0) LOG("covered: layer %d object %d\n", firstLayer, (int)firstObj); }
     // the CRT filter goes under the on-screen joystick's layer (the minigame picture only)
     int crtLayer = -1;
     if (plat::optCRT) for (Obj* o : objects) if (!o->dead && o->def->name == "vjoy_dpad.Active") { crtLayer = o->layer; break; }
     bool crtDone = false;
-    for (size_t L = 0; L < fr->layers.size(); L++) {
+    for (size_t L = (size_t)firstLayer; L < fr->layers.size(); L++) {
         if (!warps.empty()) warpBefore((int)L);
         if ((int)L == crtLayer && !crtDone) { drawCRT(this); crtDone = true; }
         if (L < layerVisible.size() && !layerVisible[L]) continue;
@@ -2626,14 +2703,15 @@ void Run::draw() {
         LayerDef& ld = fr->layers[L];
         float ox = (ld.options & 1) ? winX * ld.xCoef : (float)winX;
         float oy = (ld.options & 2) ? winY * ld.yCoef : (float)winY;
-        for (auto& b : backdrops) {
+        const size_t skip = (int)L == firstLayer ? firstObj : 0;
+        if (!skip) for (auto& b : backdrops) {
             if (b.layer != (int)L) continue;
             if (b.tile && b.img >= 0) {
                 const ImgInfo* ii = gfx::info(b.img);
                 int bx = b.x - (int)ox, by = b.y - (int)oy;
                 if (ii && ii->w > 0 && ii->h > 0 && bx < app->w && by < app->h && bx + b.w > 0 && by + b.h > 0) {
                     int x0 = std::max(bx, 0), y0 = std::max(by, 0), x1 = std::min(bx + b.w, app->w), y1 = std::min(by + b.h, app->h);
-                    gfx::clip(x0, y0, x1 - x0, y1 - y0);
+                    gfx::clip(x0, y0, x1 - x0 + 1, y1 - y0 + 1);   // one more: the clip area is cut to whole screen pixels and left a dark line
                     for (int ty = by + ((y0 - by) / ii->h) * ii->h; ty < y1; ty += ii->h)
                         for (int tx = bx + ((x0 - bx) / ii->w) * ii->w; tx < x1; tx += ii->w)
                             gfx::image(b.img, tx + ii->hx, ty + ii->hy, 1, 1, 0, b.alpha, 0xFFFFFF, b.add);
@@ -2646,7 +2724,8 @@ void Run::draw() {
             else if (b.img >= 0) gfx::image(b.img, b.x - ox + (gfx::info(b.img) ? gfx::info(b.img)->hx : 0), b.y - oy + (gfx::info(b.img) ? gfx::info(b.img)->hy : 0), 1, 1, 0, b.alpha, 0xFFFFFF, b.add);
             else gfx::rect(b.x - (int)ox, b.y - (int)oy, b.w, b.h, b.color, b.alpha);
         }
-        for (Obj* o : byLayer[L]) {
+        for (size_t bi = skip; bi < byLayer[L].size(); bi++) {
+            Obj* o = byLayer[L][bi];
             if (gWorld && !warps.empty() && o->def->name == "dir keypad") warpBefore((int)L + 1);   // the joystick stays straight
             if (o->dead || !o->visible || !o->shown) continue;
             gfx::dbgName = o->def->name.c_str();
@@ -2667,7 +2746,7 @@ void Run::draw() {
             if (o->ink & 0x1000) { uint32_t p = (uint32_t)o->inkParam; rgb = ((p & 0xFF) << 16) | (p & 0xFF00) | ((p >> 16) & 0xFF); if ((p & 0xFFFFFF) == 0) rgb = 0xFFFFFF; }   // FNaF World leaves the colour part 0: no tint
             switch (o->type) {
                 case 2: case 44:
-                    if (gWorld && (plat::optHideStick || ENVC("FNAF_HIDESTICK")) && isStickPart(o)) break;   // hidden on-screen joystick: still touchable
+                    if (gWorld && (plat::optHideStick || ENVC("FNAF_HIDESTICK")) && (isStickPart(o) || o->def->name == "map button")) break;   // hidden on-screen joystick
                     if (o->img >= 0) {
                         int img = o->img + fxOf(o);
                         extern bool gInBattle;
@@ -2682,12 +2761,37 @@ void Run::draw() {
                         if (gWorld && gfx::streaming()) {
                             if (gInBattle) if (const ImgInfo* bi = gfx::info(img)) if (bi->sz > (600u << 10)) gBackdrop = img;   // most battles in a row share it
                             if (!gInBattle) streamAhead(o);
+                            if (frameIndex == 5 && loopCount - o->drawnLoop > 2) o->drawnImg = -1;   // it was hidden: its last picture may be someone else
+                            o->drawnLoop = loopCount;
                             // next picture still being read: keep the last one for a moment instead of stopping the game
                             if (o->hasAnim && !gfx::ready(img) && o->drawnImg >= 0 && o->lateFrames < 20 && gfx::ready(o->drawnImg)
                                 && (frameIndex != 4 || o->drawnDir == o->raAnimDirOffset)) { gfx::want(&img, 1, true); img = o->drawnImg; o->lateFrames++; }
                             // first appearance in a battle (an effect, a button) or in a list of icons: a few frames late is better than a stop
                             else if ((gInBattle || frameIndex == 4 || frameIndex == 7 || frameIndex == 12) && o->hasAnim && !gfx::ready(img) && o->drawnImg < 0 && o->lateFrames < 10 && gfx::info(img) && gfx::info(img)->sz < (400u << 10)) { gfx::want(&img, 1, true); o->lateFrames++; break; }
                             else { o->drawnImg = img; o->drawnDir = o->raAnimDirOffset; o->lateFrames = 0; }   // party select: never the previous character's picture
+                        }
+                        if (gWorld && frameIndex == 5 && o->def->name == "cavemask") {   // the light follows Freddy when the camera stops at the edge of the mine
+                            if (Obj* h = findObj(this, "8bit hitbox", false)) {
+                                const ImgInfo* mi = gfx::info(img); const int mw = mi ? mi->w : app->w, mh = mi ? mi->h : app->h;
+                                const int dx = h->x - winX - app->w / 2, dy = h->y - winY - app->h / 2;
+                                if ((dx || dy) && abs(dx) < app->w && abs(dy) < app->h) {
+                                    x += dx; y += dy;
+                                    const int l = (int)x - (mi ? mi->hx : 0), t = (int)y - (mi ? mi->hy : 0);
+                                    if (l > 0) gfx::rect(0, 0, l, app->h, 0, op);
+                                    if (l + mw < app->w) gfx::rect(l + mw, 0, app->w - l - mw, app->h, 0, op);
+                                    if (t > 0) gfx::rect(std::max(l, 0), 0, mw, t, 0, op);
+                                    if (t + mh < app->h) gfx::rect(std::max(l, 0), t + mh, mw, app->h - t - mh, 0, op);
+                                }
+                            }
+                        }
+                        if (const float in = fadeInOf(o); in < 1) {   // the battle's background comes in as bars, from both sides in turn
+                            const int n = std::max(1, o->def->fadeInBars);
+                            for (int k = 0; k < n; k++) {
+                                const int y0 = k * app->h / n, y1 = (k + 1) * app->h / n, dx = (int)lroundf((1 - in) * app->w) * (k & 1 ? 1 : -1);
+                                gfx::clip(0, y0, app->w, y1 - y0); gfx::image(img, x + dx, y, o->scaleX, o->scaleY, o->angle, op, rgb, add);
+                            }
+                            gfx::noclip();
+                            break;
                         }
                         gfx::image(img, x, y, o->scaleX, o->scaleY, o->angle, op, rgb, add);
                     }
@@ -2752,8 +2856,13 @@ void Run::draw() {
         gfx::rect(plat::cursorX() - 1, plat::cursorY() - 6, 3, 13, 0xFFFFFF, 220);
     }
     if (gWorld && frameIndex == 2 && plat::optCredit) {   // port credit, top-right of the title screen
-        gfx::text(uiFont(16, true), "Ported to PS Vita by Nox", app->w - 310, 6, 300, 22, 0xFFFFFF, 2, 230);
-        gfx::text(uiFont(14, false), (std::string("Update 2 (v") + PORT_VERSION + ")").c_str(), app->w - 310, 26, 300, 20, 0xDDDDDD, 2, 230);
+        gfx::text(uiFont(16, true), "Ported by Nox", app->w - 310, 6, 300, 22, 0xFFFFFF, 2, 230);
+        gfx::text(uiFont(14, false), (std::string("Update 4 (v") + PORT_VERSION + ")").c_str(), app->w - 310, 26, 300, 20, 0xDDDDDD, 2, 230);
+    }
+    if (gWorld && fr->fadeInMs && timer < fr->fadeInMs) {   // the scene comes out of black
+        const float k = (float)timer / fr->fadeInMs;
+        if (fr->fadeInDoor) { const int w = (int)((1 - k) * app->w / 2); gfx::rect(0, 0, w, app->h, 0, 255); gfx::rect(app->w - w, 0, w, app->h, 0, 255); }
+        else gfx::rect(0, 0, app->w, app->h, 0, (int)((1 - k) * 255));
     }
     if (!vo.open) drawPause(this);
     drawVitaUI(this);
@@ -2817,9 +2926,9 @@ void applyPcText(int frame, std::vector<Group>& G) {
 int iniGetInt(const std::string&, const std::string&, const std::string&);
 void iniPutInt(const std::string&, const std::string&, const std::string&, int);
 static struct PcScenes {
-    std::map<std::string, std::vector<int>> pics; std::vector<std::string> text;
-    int kind = 0, next = 0;          // 1 intro, 2 ending; the frame that follows
-    int tick = 0, stage = 0, hint = 0; int64_t acc = 0;
+    std::map<std::string, std::vector<int>> pics; std::vector<std::string> text, room;
+    int kind = 0, next = 0;          // 1 intro, 2 ending, 3 the house; the frame that follows
+    int tick = 0, stage = 0, hint = 0, walk = 0; int64_t acc = 0;
     int count = 0, side = 0, box = -1;                                          // intro
     int cool = 0, part = 0, t2 = 0, idle = 0, dark = 0, eyes = -1, body = 0, partTick = 0; bool said1 = false, said2 = false;   // ending; dark: 0 off, 1 flickers, 2 on
     std::string line, shown;
@@ -2834,18 +2943,33 @@ static void loadPcScenes() {
     auto str = [&](size_t len) { len = std::min(len, m.size() - p); std::string s((const char*)m.data() + p, len); p += len; return s; };
     for (int i = 0; i < n && p < m.size(); i++) {
         std::string name = str(u8()); int kind = u8(), cnt = u16();
-        for (int k = 0; k < cnt; k++) { if (kind == 0) { int lo = u16(); pcs.pics[name].push_back(lo | (u16() << 16)); } else pcs.text.push_back(str(u16())); }
+        for (int k = 0; k < cnt; k++) { if (kind == 0) { int lo = u16(); pcs.pics[name].push_back(lo | (u16() << 16)); } else (name == "room.text" ? pcs.room : pcs.text).push_back(str(u16())); }
     }
     for (const char* need : {"intro.line1", "intro.line2", "intro.line3", "intro.line4", "intro.line5", "intro.box", "intro.dot", "ending.top", "ending.bottom",
                              "ending.side", "ending.work", "ending.look", "ending.down", "ending.dark", "ending.white", "ending.eyes"})
         if (pcs.pics[need].empty() || pcs.text.empty()) { pcs.pics.clear(); break; }
     LOG("pcscene.map: %d pictures lists, %d lines\n", (int)pcs.pics.size(), (int)pcs.text.size());
 }
+// the PC's clock ending: its five lines replace the Android version's joke
+bool pcClockEnding() { return plat::optPcEnd && !pcs.pics["clock.line1"].empty(); }
+static void applyPcClock(App* app) {
+    static std::map<AnimDir*, std::vector<int>> own;
+    const bool on = pcClockEnding();
+    FrameDef f; std::set<short> ois; if (!app->loadFrame(28, f)) return;
+    for (auto& lo : f.los) ois.insert(lo.oiHandle);
+    for (auto& g : f.groups) for (auto& a : g.a) for (auto& p : a.p) if (p.code == 9) ois.insert(p.cdpOi);
+    for (short oi : ois) { OIDef* d = app->oi(oi); if (!d || d->name != "Active" || !d->anims) continue;
+        static const int A[5] = {0, 12, 13, 14, 15};
+        for (int k = 0; k < 5; k++) if (A[k] < (int)d->anims->anims.size() && d->anims->anims[A[k]]) for (AnimDir* ad : d->anims->anims[A[k]]->dirs) if (ad) {
+            if (!own.count(ad)) own[ad] = ad->frames;
+            ad->frames = on ? pcs.pics["clock.line" + std::to_string(k + 1)] : own[ad];
+        } }
+}
 static void pcSceneRead(const char* prefix) {
     for (auto& kv : pcs.pics) if (kv.first.rfind(prefix, 0) == 0) gfx::want(kv.second.data(), (int)kv.second.size(), false);
 }
 // called between two frames: true when a scene comes first
-static bool pcSceneBegin(int from, int next) {
+static bool pcSceneBegin(Run* rh, int from, int next, int& redirect) {
     if (!gWorld) return false;
     static bool booted = false;
     int kind = 0;
@@ -2858,9 +2982,14 @@ static bool pcSceneBegin(int from, int next) {
         iniPutInt(slot, "fnafw", "beatgame7", 1); iniPutInt(slot, "fnafw", "resetpos", 1); iniPutInt("info", "info", "beatgame7", 1);
         if (havePcScenes() && plat::optPcEnd) kind = 2;
     }
+    if (from == 5 && next == 0) {   // the house in Fazbear Hills: the Android version has the door (off the map) but not the room
+        pcs.next = 5; rh->setGlobalCounter("in room", 1);
+        if (havePcScenes() && !pcs.room.empty()) kind = 3; else { redirect = 5; return false; }
+        next = 5;
+    }
     if (!kind) return false;
-    auto pics = pcs.pics; auto text = pcs.text;
-    pcs = PcScenes(); pcs.pics = pics; pcs.text = text; pcs.kind = kind; pcs.next = next;
+    auto room = pcs.room; auto pics = pcs.pics; auto text = pcs.text;
+    pcs = PcScenes(); pcs.room = room; pcs.pics = pics; pcs.text = text; pcs.kind = kind; pcs.next = next;
     snd::stopAll();
     if (kind == 1) { iniPutInt("info", "info", "first", 1); pcSceneRead("intro."); snd::play(150, 1, 0, 100); }
     else pcSceneRead("ending.");
@@ -2902,6 +3031,17 @@ static bool pcEndingStep() {
     }
     return true;
 }
+static bool pcRoomStep() {   // he works and talks now and then; walk down to leave
+    using namespace plat;
+    auto& s = pcs; s.tick++;
+    const bool gone = iniGetInt("info", "info", "beatgame7") != 0;   // after Chica's Magic Rainbow nobody is talking any more
+    if (gone) s.part = 2;
+    if (s.shown.size() < s.line.size()) { if (s.tick % 6 == 0) { s.shown = s.line.substr(0, s.shown.size() + 1); s.cool = 0; snd::play(153, 0, 1, -1); } }
+    else if (!gone && s.stage <= (int)s.room.size() && ++s.cool == 200) { s.shown.clear(); s.line = s.stage < (int)s.room.size() ? s.room[s.stage] : ""; s.stage++; s.cool = 0; }
+    if (s.tick % 300 == 0) s.idle = rand() % 2;
+    if ((pad_.down || (mouseDown() && mouseY() > 300)) && s.tick % 6 == 0) s.walk += 10;
+    return s.walk < 70;
+}
 static void pcSceneDraw(App* app) {
     auto& s = pcs;
     auto pic = [&](const char* n, int f) -> int { auto& v = s.pics[n]; return v[std::max(0, std::min(f, (int)v.size() - 1))]; };
@@ -2916,12 +3056,13 @@ static void pcSceneDraw(App* app) {
         int dx = s.side ? 5 : 0; put(pic("intro.dot", 0), 374 + dx, 307); put(pic("intro.dot", 0), 408 + dx, 307);
     } else {
         gfx::begin(0xC0C0C0);
+        if (s.kind == 3 && !s.pics["room.exit"].empty()) put(s.pics["room.exit"][0], 403, 501);
         put(pic("ending.top", 0), -2, -5); put(pic("ending.bottom", 0), -2, 449); put(pic("ending.bottom", 0), 517, 450);
         put(pic("ending.side", 0), -2, 27); put(pic("ending.side", 0), 775, 14);
         gfx::text(24, s.shown, 35, 35, 727, 151, 0xFFFFFF, 0, 255);
-        put(s.part == 2 ? pic("ending.down", s.body / 50) : s.idle ? pic("ending.look", 0) : pic("ending.work", (s.tick / 20) % (int)s.pics["ending.work"].size()), 277, 95);
+        put(s.part == 2 ? pic("ending.down", s.kind == 3 ? 99 : s.body / 50) : s.idle ? pic("ending.look", 0) : pic("ending.work", (s.tick / 20) % (int)s.pics["ending.work"].size()), 277, 95);
         if (s.dark == 2 || (s.dark == 1 && (s.tick / 3) % 2 == 0)) put(pic("ending.dark", 0), 0, 0);
-        put(pic("ending.white", (s.tick / 20) % (int)s.pics["ending.white"].size()), 408, 388);
+        put(pic("ending.white", (s.tick / 20) % (int)s.pics["ending.white"].size()), 408, 388 + s.walk);
         if (s.eyes >= 0) { int f = pic("ending.eyes", s.eyes / 2); put(f, 580, 73); put(f, 624, 73); }
     }
     if (s.hint > 0) gfx::text(uiFont(14, false), "START  skip", app->w - 130, app->h - 26, 120, 20, 0x808080, 2 | 4, 255);
@@ -2933,7 +3074,7 @@ static bool pcSceneRun(App* app, int64_t dt) {
     if (anyPadHeld(pad_) || mouseClicked()) pcs.hint = 180;
     bool over = pad_.start && !prevPad.start;
     pcs.acc += dt * 60;
-    for (int k = 0; k < 6 && pcs.acc >= 1000 && !over; k++) { pcs.acc -= 1000; if (pcs.hint > 0) pcs.hint--; over = !(pcs.kind == 1 ? pcIntroStep() : pcEndingStep()); }
+    for (int k = 0; k < 6 && pcs.acc >= 1000 && !over; k++) { pcs.acc -= 1000; if (pcs.hint > 0) pcs.hint--; over = !(pcs.kind == 1 ? pcIntroStep() : pcs.kind == 3 ? pcRoomStep() : pcEndingStep()); }
     pcSceneDraw(app); drawFps(); gfx::end();
     if (over) { pcs.kind = 0; snd::stopAll(); }
     return over;
@@ -3026,7 +3167,7 @@ int main(int argc, char** argv) {
     if (!gfx::init(app->w, app->h, 960, 544)) return 1;
     plat::AW = app->w; plat::AH = app->h;
     gfx::setFonts(&app->fonts);
-    if (gWorld) { loadPcText(); loadPcScenes(); applyPcAnims(app); setPcAnims(plat::optPcAnim); }
+    if (gWorld) { loadPcText(); loadPcScenes(); applyPcClock(app); applyPcAnims(app); setPcAnims(plat::optPcAnim); }
     if (const char* dc = ENVC("FNAF_DUMPCTR")) for (auto& kv : app->ois) if (kv.second->name == dc) { OIDef* d = kv.second; LOG("ctr %s type=%d dtype=%d flags=%x frames:", dc, d->type, d->dtype, d->dflags); for (int h : d->cframes) LOG(" %d", h); LOG("\n"); }
     bool headless = ENVC("FNAF_HEADLESS") != nullptr;
     if (!headless || ENVC("FNAF_AUDIO")) snd::init(); else snd::initSilent();
@@ -3040,6 +3181,7 @@ int main(int argc, char** argv) {
     uint64_t last = SDL_GetTicks64();
     const double hz = (double)SDL_GetPerformanceFrequency(), kFrame = 1000.0 / 60.0;
     uint64_t lastPc = SDL_GetPerformanceCounter();
+    uint64_t pf1Last = 0;
     double lag = 0, real = kFrame; bool fresh = true;   // fresh: a scene has just been loaded, the time it took does not count
     int64_t simTime = 0;
     int frameMs = 1000 / std::max(1, app->frameRate);
@@ -3092,7 +3234,10 @@ int main(int argc, char** argv) {
             lag += real - kFrame;
             if (fabs(real - kFrame) < 2) lag *= 0.9;
             lag = std::max(-kFrame, std::min(lag, kFrame * 3));
-            while (lag >= kFrame * 0.9 && steps < 3) { steps++; lag -= kFrame; }
+            static double stepMs = 0;   // how long one logic step takes lately
+            if (pf1Last) stepMs += ((double)pf1Last / hz * 1000.0 - stepMs) * 0.1;
+            const int most = stepMs > 7 ? 1 : stepMs > 4 ? 2 : 3;   // when the logic itself is slow, more of it would only make it worse
+            while (lag >= kFrame * 0.9 && steps < most) { steps++; lag -= kFrame; }
             dt = frameMs;
         } else if (gWorld && !headless) { lag = 0; dt = frameMs; }
         extern bool gInBattle;
@@ -3103,21 +3248,32 @@ int main(int argc, char** argv) {
             if (st > 0) { plat::prevPad = plat::pad_; plat::consumeClick(); worldControls(rh); }
             rh->timerDelta = dt; rh->timer += dt; gfx::gRunTimer = (int)rh->timer;
             if (headless && !ENVC("FNAF_AUDIO")) snd::advance((int)dt);
+            if (gWorld) worldFixes(rh);
             rh->step();
             if (gWorld) spaceMusic(rh);
             if (rh->nextFrame >= 0 || rh->quit) break;
         }
         uint64_t pf1 = SDL_GetPerformanceCounter();
+        pf1Last = (pf1 - pf0) / std::max(1, steps);
         if (!gWorld) panelCursorAfterStep(rh);
         if (rh->nextFrame >= 0 && !rh->quit) {
             int nf = rh->nextFrame;
+            if (gWorld && rh->fr && rh->fr->fadeOutMs && !ENVC("FNAF_NODRAW")) {   // the scene fades to black
+                const uint64_t t0 = SDL_GetTicks64(); const int ms = rh->fr->fadeOutMs;
+                for (int k = 0;; k++) {
+                    const int t = headless ? k * 50 : (int)(SDL_GetTicks64() - t0); if (t >= ms) break;
+                    gfx::pump(12u << 20); rh->draw(); gfx::rect(0, 0, app->w, app->h, 0, std::min(255, t * 255 / ms)); gfx::end();
+                    if (!headless) SDL_Delay(1);
+                }
+                gfx::begin(0); gfx::end();
+            }
             rh->endFrame();
             touchReset();
             if (!(app->gaNewFlags & 1)) { if (app->name.find("World") != std::string::npos) snd::stopLoops(); else snd::stopAll(); }   // FNaF 3 sets "play samples over frames": menu music keeps going
             if (nf >= (int)app->frameOffsets.size()) break;
             LOG("-> frame %d\n", nf);
             if (gWorld) gfx::streamClear();
-            if (pcSceneBegin(rh->frameIndex, nf)) continue;
+            if (pcSceneBegin(rh, rh->frameIndex, nf, nf)) continue;
             rh->startFrame(nf);
             pcLayout(rh);
             fresh = true;

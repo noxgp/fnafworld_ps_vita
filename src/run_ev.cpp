@@ -4,6 +4,7 @@
 extern bool gWorld;
 namespace plat { int gPadArrows = 0; }
 // D-pad / stick in FNaF World's map: the arrow counts as "held" without moving the finger, so two can be held (diagonals)
+bool gBattleOn = true, gHoldVictory = false;
 static bool padArrow(const std::string& n) {
     const int m = plat::gPadArrows;
     return ((m & 1) && n == "button up") || ((m & 2) && n == "button down") || ((m & 4) && n == "button left") || ((m & 8) && n == "button right") || ((m & 16) && n == "map button") ||
@@ -120,6 +121,8 @@ bool Run::evalCond(Evt& c, bool first) {
     auto R = [&](bool b) { return b != neg; };
     if (lo < 0) {
         switch (code) {
+            case CODE(-1, -900): return gBattleOn;      // added by the port (portFixes): the fight is not won yet
+            case CODE(-1, -901): return !gHoldVictory;  // ...and the last attack is over
             case CODE(-1, -1): return R(true);
             case CODE(-1, -2): case CODE(-1, -42): return R(false);
             case CODE(-1, -3): {   // compare two general values

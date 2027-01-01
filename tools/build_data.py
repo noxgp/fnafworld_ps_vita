@@ -158,7 +158,7 @@ def build_pak(d, img_pos, kyso, out, extra=()):
 
 # sounds only the PC version has: the noise of the intro and two voice lines of the last ending; music of the glitched
 # worlds, the bosses and Freddy in Space, its guns, voice lines of Foxy Fighters, noises of the Chipper scene
-SCENE_SOUNDS = (150, 286, 288, 95, 110, 113, 115, 117, 124, 160, 162, 163, 164, 165, 166, 174, 175, 176, 177, 178,
+SCENE_SOUNDS = (150, 153, 286, 288, 95, 110, 113, 115, 117, 124, 160, 162, 163, 164, 165, 166, 174, 175, 176, 177, 178,
                 179, 180, 181, 182, 183, 184, 185, 204, 206, 211, 212, 275)
 RENUMBER = {123: 319}   # a different sound has this number in the Android version
 
@@ -241,14 +241,18 @@ def pc_anims(exe_path, first):
     return extra, b'FWPM' + struct.pack('<HH', 1, len(objs)) + bytes(body), pc_scenes(exe, image)
 
 
-# the two scenes the Android version does not have: PC frame -> {name in pcscene.map: (object, animation)}
+# the scenes the Android version does not have (or replaced, the clock ending): PC frame -> {name in pcscene.map: (object, animation)}
 SCENES = {
     'intro': {'line1': ('Active', 0), 'line2': ('Active', 12), 'line3': ('Active', 13), 'line4': ('Active', 14),
               'line5': ('Active', 15), 'box': ('black box', 0), 'dot': ('Active 2', 0)},
     'ending': {'top': ('Backdrop', None), 'bottom': ('Backdrop 3', None), 'side': ('Backdrop 2', None),
                'work': ('Active', 0), 'look': ('Active', 12), 'down': ('Active', 13), 'dark': ('Active 2', 0),
                'white': ('white', 0), 'eyes': ('Active 3', 0)},
+    'room': {'exit': ('exit', 0)},
+    'ending 4': {'line1': ('Active', 0), 'line2': ('Active', 12), 'line3': ('Active', 13), 'line4': ('Active', 14),
+                 'line5': ('Active', 15)},
 }
+SCENE_NAME = {'ending 4': 'clock'}
 
 
 def pc_scenes(exe, image):
@@ -274,17 +278,19 @@ def pc_scenes(exe, image):
                 frames = [struct.unpack_from('<H', props, 16)[0]]
             else:
                 frames = [d[5] for a, d in ((a, d[0]) for a, d in pcanim.read_anims(props) if d) if a == an][0]
-            entry(scene + '.' + key, 0)
+            entry(SCENE_NAME.get(scene, scene) + '.' + key, 0)
             body.extend(struct.pack('<H', len(frames)) + struct.pack('<%dI' % len(frames), *[image(h) for h in frames]))
-    lines = pcanim.dialogue(exe.frame_events({'ending'})['ending'])
-    while lines and not lines[0]:   # the first ones only clear the text
-        lines.pop(0)
-    entry('ending.text', 1)
-    body.extend(struct.pack('<H', len(lines)))
-    for t in lines:
-        b = t.encode('utf-8')
-        body.extend(struct.pack('<H', len(b)) + b)
-    print('  2 scenes the Android version does not have')
+    ev = exe.frame_events({'ending', 'room'})
+    for scene in ('ending', 'room'):
+        lines = pcanim.dialogue(ev[scene])
+        while lines and not lines[0]:   # the first ones only clear the text
+            lines.pop(0)
+        entry(scene + '.text', 1)
+        body.extend(struct.pack('<H', len(lines)))
+        for t in lines:
+            b = t.encode('utf-8')
+            body.extend(struct.pack('<H', len(b)) + b)
+    print('  4 scenes from the PC version')
     return b'FWPS' + struct.pack('<HH', 1, n) + bytes(body)
 
 

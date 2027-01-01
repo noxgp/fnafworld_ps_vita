@@ -146,6 +146,7 @@ struct OIDef {
     short shape = 0, fill = 0, border = 0, lineFlags = 0;
     int bcolor = 0, c1 = 0, c2 = 0, gflags = 0;
     bool hasFadeIn = false, hasFadeOut = false;
+    int fadeInMs = 0, fadeInBars = 0;   // "bars" transition when the object is created
     int fadeOutMs = 0;   // plain "fade" transition when the object is destroyed
 };
 
@@ -165,7 +166,7 @@ struct FrameDef {
     int nFastLoops = 0;
     int randomSeed = -1;
     int mvtTimerBase = 60;
-    bool fadeIn = false, fadeOut = false;
+    int fadeInMs = 0, fadeOutMs = 0; bool fadeInDoor = false;   // from / to black
 };
 
 struct SoundDef { short flags = 0; int length = 0, freq = 0; std::string name; bool exists = false; };

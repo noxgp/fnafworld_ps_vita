@@ -8,6 +8,7 @@
 #include <set>
 
 struct Obj;
+extern bool gBattleOn, gHoldVictory;   // state the added conditions -900 / -901 look at
 struct Run;
 struct OIL;
 
@@ -61,7 +62,7 @@ struct Obj {
     bool raAnimStopped = false;
     Anim* raAnimOffset = nullptr;
     AnimDir* raAnimDirOffset = nullptr;
-    AnimDir* streamDir = nullptr; AnimDir* drawnDir = nullptr; int drawnImg = -1, lateFrames = 0;   // background loading: direction already asked for, picture shown last
+    AnimDir* streamDir = nullptr; AnimDir* drawnDir = nullptr; int drawnImg = -1, lateFrames = 0, drawnLoop = -10; int64_t bornT = 0;   // background loading: direction already asked for, picture shown last
     // alterable values
     std::vector<Value> values;
     std::vector<std::string> strings;
@@ -210,6 +211,7 @@ struct Run {
     void setSelection(short oi, const std::vector<Obj*>& v);
     template<class F> bool filter(short oi, bool neg, F pred);
     template<class F> bool pick(short oi, bool neg, F pred);     // same, for a test that evaluates no expression
+    void setGlobalCounter(const char* name, int v);
     static bool constant(const Param& p, int& v);                // the parameter is a plain number
     // events
     std::vector<QuickCond> quick; std::vector<int> quickAt;   // quickAt[group] .. quickAt[group + 1]

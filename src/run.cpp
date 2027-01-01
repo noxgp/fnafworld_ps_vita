@@ -280,6 +280,36 @@ static bool isTriggerCode(int code) {
 #ifndef CODE
 #define CODE(lo, hi) ((int)(((uint32_t)(uint16_t)(short)(hi) << 16) | (uint16_t)(short)(lo)))
 #endif
+// Small corrections of the game's own events.
+//   map: tents and doors open after a moment of walking into them, not after one or two seconds
+//   battles: bytes stop attacking once the fight is won; "Victory!" waits for the last attack
+//   clock ending: with the PC's pictures its joke plant and sounds go
+static void portFixes(App* app, int index, std::vector<Group>& G) {
+    auto is = [&](const Evt& c, const char* name) { OIDef* d = c.type() > 0 ? app->oi(c.oi) : nullptr; return d && d->name == name; };
+    auto need = [&](Group& g, int num) { Evt e; e.code = CODE(-1, num); e.oi = -1; g.c.insert(g.c.begin(), e); };
+    if (index == 5) for (auto& g : G) {
+        bool byte = false, battle = false, none = false, stage1 = false;
+        for (auto& c : g.c) {
+            int v;
+            for (const char* n : {"enter tent", "enter tent 2", "in"})
+                if (is(c, n) && c.p.size() == 2 && Run::constant(c.p[1], v) && c.p[1].exp.cmp == 5 && v >= 25 && !c.p[1].exp.toks.empty()) { c.p[1].exp.toks[0].iv = 6; c.p[1].exp.toks[0].dv = 6; }
+            if (is(c, "Byte Icon")) byte = true;
+            if (is(c, "battle") && c.p.size() == 1 && Run::constant(c.p[0], v) && v == 0 && c.p[0].exp.cmp == 5) battle = true;
+            if (is(c, "target") && c.p.size() == 1 && Run::constant(c.p[0], v) && v == 0 && c.p[0].exp.cmp == 0) none = true;
+            if (is(c, "victory stage") && c.p.size() == 1 && Run::constant(c.p[0], v) && v == 1 && c.p[0].exp.cmp == 0) stage1 = true;
+        }
+        if (byte && battle) need(g, -900);
+        if (none && stage1) need(g, -901);
+    }
+    extern bool pcClockEnding();
+    if (index == 28 && pcClockEnding()) for (auto& g : G)
+        for (size_t k = 0; k < g.a.size();) {
+            const Evt& a = g.a[k];
+            const bool drop = is(a, "Active 3") || ((a.code == CODE(-2, 11) || a.code == CODE(-2, 12)) && !a.p.empty() && (a.p[0].s1 == 40 || a.p[0].s1 == 114));
+            if (drop) g.a.erase(g.a.begin() + k); else k++;
+        }
+}
+
 // Music, voice lines and effects that the Android version replaced with another sound or dropped (it is the smaller
 // download): the maps of the glitched worlds, the boss theme, four lines of Foxy Fighters, the guns of In Space...
 // The events get numbers that play the PC sound when PC MUSIC is on and the PC files are installed.
@@ -361,7 +391,7 @@ void Run::startFrame(int index) {
             if (x && area) { g.a.clear(); LOG("world 1 start patch: ok\n"); break; }
         }
     }
-    if (gWorld) { extern void applyPcText(int, std::vector<Group>&); applyPcText(index, G); pcSounds(app, index, G); }
+    if (gWorld) { extern void applyPcText(int, std::vector<Group>&); applyPcText(index, G); pcSounds(app, index, G); portFixes(app, index, G); }
     fireGroups.clear();
     if (gWorld && index == 35) for (int k = 0; k < (int)G.size(); k++) {
         bool timer = false, shot = false;
@@ -602,6 +632,12 @@ void Run::collectFrameImagesOf(FrameDef& fr_, std::vector<int>& out) {
     }
 }
 
+// gives a counter that is shared between scenes its value for the next one
+void Run::setGlobalCounter(const char* name, int v) {
+    for (short oi : named(name)) { OIDef* d = app->oi(oi); if (!d || !(d->flags & 4)) continue;
+        auto& g = globals[oi]; if (g.empty()) g.resize(1);
+        for (auto& e : g) e.cval = Value(v); }
+}
 void Run::saveGlobals() {
     globalsUsed.clear();
     std::map<short, std::vector<GlobSave>> fresh;

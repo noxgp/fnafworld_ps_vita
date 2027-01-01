@@ -307,6 +307,8 @@ static void readOC(App* app, OIDef* o, size_t off) {
         if (sz > 20) o->extData.assign(v.d + v.p, v.d + v.p + sz - 20);
     }
     o->hasFadeIn = fin != 0; o->hasFadeOut = fout != 0;
+    if (fin) { Reader v(app->file.data(), app->file.size(), base + fin); v.s32(); int id = v.s32(), ms = v.s32();
+        if (id == 0x33304553 && ms > 0 && ms < 20000) { Reader q(app->file.data(), app->file.size(), base + fin); q.skip(24); int par = q.s32(); Reader w(app->file.data(), app->file.size(), base + fin + par); int n = w.s32(); o->fadeInMs = ms; o->fadeInBars = n > 0 && n < 20 ? n : 3; } }   // "SE03": bars
     if (fout) { Reader v(app->file.data(), app->file.size(), base + fout); v.s32(); int id = v.s32(), ms = v.s32(); if (id == 0x45444146 && ms > 0 && ms < 20000) o->fadeOutMs = ms; }   // "FADE"
     if (dat) {
         Reader v(app->file.data(), app->file.size(), base + dat);
@@ -456,7 +458,7 @@ bool App::loadFrame(int index, FrameDef& f) {
     f = FrameDef();
     Reader r(file.data(), file.size(), frameOffsets[index]);
     while (true) {
-        short id = r.s16(); r.s16(); int csz = r.s32();
+        short id = r.s16(); r.s16(); int csz = r.s32(); const uint16_t id0 = (uint16_t)id;
         size_t start = r.p, next = r.p + csz;
         Reader c(file.data(), file.size(), start);
         if (csz) switch ((uint16_t)id) {
@@ -485,8 +487,11 @@ bool App::loadFrame(int index, FrameDef& f) {
             case 0x3342: f.vx1 = c.s32(); f.vy1 = c.s32(); f.vx2 = c.s32(); f.vy2 = c.s32(); break;
             case 0x3344: f.randomSeed = c.s16(); break;
             case 0x3347: f.mvtTimerBase = c.s32(); break;
-            case 0x3336: f.fadeIn = true; break;
-            case 0x3337: f.fadeOut = true; break;
+            case 0x333B: case 0x333C: {   // transitions of the whole scene
+                c.s32(); int id = c.s32(), ms = c.s32(); if (ms <= 0 || ms > 20000) break;
+                if (id == 0x45444146 && id0 == 0x333C) f.fadeOutMs = ms;                                        // "FADE" to black
+                if (id0 == 0x333B) { f.fadeInMs = ms; f.fadeInDoor = id == 0x524F4F44; }                       // "FADE", "DOOR"
+                break; }
             default: break;
         }
         r.p = next;

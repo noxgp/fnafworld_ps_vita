@@ -2,13 +2,37 @@
 
 ## v1.0.4
 
-- Fewer stutters when something appears for the first time: attack buttons and effects are read before a battle needs them, sounds and music open in the background
-- Fredbear, the shops, DeeDee and the other small scenes load their background, speaker and text box first, then show everything together
-- Frame rate never goes above 60, and a slow frame is no longer followed by a burst of quick ones
+**Progress**
+- The house in Fazbear Hills can be entered after Security is beaten, with its room from the PC version (issue #3)
+- Old Man Consequences: Freddy can go into the lake. As on the PC: stand at the top shore and press left and right again and again
+- Tents and doors open at once instead of after two seconds of walking into them
+
+**Battles**
+- Faster heavy battles: the map under a battle is no longer drawn, and a slow moment no longer makes the next ones slower
+- The background comes in as three bars, as on the PC
+- "Victory!" waits until your last attack is over, Mimic Ball included; bytes stop attacking once the battle is won
+- Eye Beam hits the enemy it aims at
+- A new challenger no longer shows the previous enemy for a moment
 - After running from a battle, the D-pad no longer counts as holding RUN in the next one
+
+**Picture**
+- Screen effects are smooth instead of blocky, with the same strength
+- No dark line between the ground tiles
+- The light in the mines follows Freddy to the edges of the map
+- Title and save screens fade to black
+- Fewer stutters when something appears for the first time; small scenes show their background, speaker and text box together
+- Frame rate never goes above 60
+
+**Controls**
+- JOYSTICK OFF also hides MAP (SELECT still opens the map), and the hidden joystick no longer reacts to touch
+
+**From the PC version** (data tool with the PC `.exe`)
+- Clock ending
+- Music of Blacktomb Yard, Deep-Metal Mine, Pinwheel Circus and the two deeper glitched worlds, boss theme, all areas of Freddy in Space
+- Gun sounds of Freddy in Space, four voice lines of Foxy Fighters, noises of the Chipper scene
+
+**Sound**
 - Chica's Magic Rainbow: her line after turning the voices off is heard to its end
-- Music and sounds the Android version replaced or left out (data tool with the PC `.exe`, PC MUSIC on): the maps of the glitched worlds, their battle and boss themes, all areas and the last boss of Freddy in Space, its guns, four voice lines of Foxy Fighters, the noises of the Chipper scene
-- Long music tracks stay on the memory card until they are played (less memory used)
 
 ## v1.0.3
 
